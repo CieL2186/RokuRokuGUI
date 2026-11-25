@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from enum import Enum
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from source.core.move import Move
 from source.core.position import Position
@@ -13,6 +14,13 @@ class GameState(Enum):
     WAIT_HUMAN = "wait_human"
     WAIT_AI = "wait_ai"
     ENDED = "ended"
+
+
+@dataclass(frozen=True)
+class SearchRequest:
+    match_id: int
+    search_id: int
+    side: str
 
 
 class MatchController:
@@ -34,9 +42,12 @@ class MatchController:
         self.on_status_changed = on_status_changed
         self.on_game_over = on_game_over
         self.match_clock: MatchClock | None = None
-        self.game_state = "waiting"
+        self._match_id = 0
+        self._search_id = 0
+        self._active_search: SearchRequest | None = None
 
     def setup_players(self, black_player, white_player) -> None:
+        self._active_search = None
         self.black_player = black_player
         self.white_player = white_player
 
@@ -44,12 +55,15 @@ class MatchController:
         self.white_player.set_match_controller(self)
 
     def new_game(self, position: Position | None = None) -> None:
+        self._match_id += 1
+        self._active_search = None
+        if self.match_clock is not None:
+            self.match_clock.stop_current_turn()
         self.position = position if position is not None else Position()
         self.state = GameState.READY
         self._notify_position()
         self._set_status("新規対局を開始しました。")
         self.start_current_turn()
-        self.game_state = "playing"
 
     def current_side(self) -> str:
         return self.position.get_side_to_move()
@@ -58,6 +72,9 @@ class MatchController:
         return self.black_player if self.current_side() == "black" else self.white_player
 
     def start_current_turn(self) -> None:
+        if self.state != GameState.READY:
+            return
+
         if self.position.is_game_over():
             self._finish_game()
             return
@@ -74,44 +91,60 @@ class MatchController:
 
         if player.is_human:
             self.state = GameState.WAIT_HUMAN
+            player.start_turn(self.position)
         else:
             self.state = GameState.WAIT_AI
+            self._search_id += 1
+            request = SearchRequest(self._match_id, self._search_id, side)
+            self._active_search = request
+            player.start_turn(request)
 
-        player.start_turn(self.position)
+    def is_current_search(self, request: SearchRequest) -> bool:
+        return (
+            self.state == GameState.WAIT_AI
+            and self._active_search == request
+            and self.current_side() == request.side
+        )
 
     def submit_move(self, move: Move) -> bool:
-        if self.game_state == "ended":
-            return
+        if self.state != GameState.WAIT_HUMAN:
+            return False
+        return self._apply_move(move)
 
-        if self.position is None:
-            return
+    def submit_ai_move(self, request: SearchRequest, move: Move) -> bool:
+        if not self.is_current_search(request):
+            return False
 
+        return self._apply_move(move)
+
+    def submit_ai_error(self, request: SearchRequest, message: str) -> bool:
+        if not self.is_current_search(request) or self.check_timeout():
+            return False
+
+        self._end_game(None, f"{self._side_label(request.side)} AIエラー: {message}")
+        return True
+
+    def _apply_move(self, move: Move) -> bool:
         if self.check_timeout():
-            return
+            return False
 
         moving_side = self.current_side()
 
         if not self.position.do_move(move):
-            self._set_status("不正な手です。")
+            if self._active_search is not None:
+                self.submit_ai_error(self._active_search, "不正な手です。")
+            else:
+                self._set_status("不正な手です。")
             return False
 
-        if self.match_clock is not None:
-            clock_result = self.match_clock.finish_turn(moving_side)
+        self._active_search = None
+        clock_result = self.match_clock.finish_turn(moving_side) if self.match_clock else None
 
-            if clock_result.timed_out:
-                winner = "white" if moving_side == "black" else "black"
-
-                if self.on_move_played is not None:
-                    self.on_move_played(moving_side, move)
-
-                self._notify_position()
-
-                self.state = GameState.ENDED
-                self._set_status(
-                    f"{self._side_label(moving_side)} 時間切れ。"
-                    f"{self._side_label(winner)} の勝ちです。"
-                )
-                return True
+        if clock_result is not None and clock_result.timed_out:
+            # 合法手判定中に期限を迎えた場合も、着手を確定しない。
+            self.position.undo_move()
+            self._finish_timeout(moving_side)
+            return False
 
         if self.on_move_played is not None:
             self.on_move_played(moving_side, move)
@@ -124,6 +157,7 @@ class MatchController:
             self._finish_game()
             return True
 
+        self.state = GameState.READY
         self.start_current_turn()
         return True
     
@@ -142,9 +176,6 @@ class MatchController:
         if count <= 0:
             return 0
 
-        if self.match_clock is not None:
-            self.match_clock.stop_current_turn()
-
         undone_count = 0
 
         for _ in range(count):
@@ -157,7 +188,9 @@ class MatchController:
             self._set_status("これ以上戻せません。")
             return 0
 
-        self.game_state = "playing"
+        self._active_search = None
+        if self.match_clock is not None:
+            self.match_clock.stop_current_turn()
         self.state = GameState.READY
 
         self._notify_position()
@@ -178,11 +211,7 @@ class MatchController:
         moves = " ".join(move.to_usi() for move in history)
         return f"position startpos moves {moves}"
 
-    def set_status(self, text: str) -> None:
-        self._set_status(text)
-
     def _finish_game(self) -> None:
-        self.state = GameState.ENDED
         result = self.position.get_game_result()
 
         if result == "black":
@@ -194,6 +223,16 @@ class MatchController:
         else:
             message = "対局終了です。"
 
+        self._end_game(result, message)
+
+    def _end_game(self, result: str | None, message: str) -> None:
+        if self.is_ended():
+            return
+
+        self._active_search = None
+        self.state = GameState.ENDED
+        if self.match_clock is not None:
+            self.match_clock.stop_current_turn()
         self._set_status(message)
 
         if self.on_game_over is not None:
@@ -211,30 +250,22 @@ class MatchController:
         self.match_clock = match_clock
 
     def is_ended(self) -> bool:
-        return self.game_state == "ended"
+        return self.state == GameState.ENDED
 
     def check_timeout(self) -> bool:
-        if self.position is None:
-            return False
-
-        if self.game_state == "ended":
-            return False
-
-        if self.match_clock is None:
+        if self.state not in (GameState.WAIT_HUMAN, GameState.WAIT_AI) or self.match_clock is None:
             return False
 
         if not self.match_clock.is_current_turn_timeout():
             return False
 
-        loser = self.match_clock.current_side or self.position.side_to_move
-        winner = "white" if loser == "black" else "black"
-
-        self.match_clock.stop_current_turn()
-        self.game_state = "ended"
-
-        self.set_status(
-            f"{self._side_label(loser)} 時間切れ。"
-            f"{self._side_label(winner)} の勝ちです。"
-        )
-
+        self._finish_timeout(self.match_clock.current_side or self.current_side())
         return True
+
+    def _finish_timeout(self, loser: str) -> None:
+        winner = "white" if loser == "black" else "black"
+        self._end_game(
+            winner,
+            f"{self._side_label(loser)} 時間切れ。"
+            f"{self._side_label(winner)} の勝ちです。",
+        )

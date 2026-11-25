@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from source.core import rules
 from source.core.move import Move
 from source.core.position import Position
-from source.controller.match_controller import MatchController
+from source.controller.match_controller import MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
 from source.engine.usi_process import USIProcess
 from source.engine.usi_parser import USIParser
@@ -39,6 +39,7 @@ class GameController:
         self._debug_log_callback = debug_log_callback
         self._match_settings: dict[str, object] = {}
         self.match_clock: MatchClock | None = None
+        self._retired_ai_players: set[AIPlayer] = set()
 
         self.match_controller = MatchController(
             on_position_changed=self._refresh_view,
@@ -70,6 +71,10 @@ class GameController:
         self.match_controller.new_game(position)
 
     def new_game_from_settings(self, settings: dict[str, object]) -> None:
+        for player in (self.black_player, self.white_player):
+            if isinstance(player, AIPlayer) and player.is_busy:
+                self._retired_ai_players.add(player)
+
         self._match_settings = settings
         self.match_clock = MatchClock(settings)
         self.match_controller.set_match_clock(self.match_clock)
@@ -98,12 +103,14 @@ class GameController:
 
     def _create_player(self, side: str, player_type: str, engine_path: str):
         if player_type == "AI":
-            return AIPlayer(
+            player = AIPlayer(
                 side=side,
                 engine_path=engine_path,
                 debug_log_callback=self._debug_log,
                 go_option_provider=self._get_go_option,
             )
+            player.idle.connect(self._retired_ai_players.discard)
+            return player
 
         return HumanPlayer(side, self)
 
@@ -119,6 +126,9 @@ class GameController:
         player.handle_square_clicked(square)
 
     def select_hand_piece(self, side_or_piece: str, piece: str | None = None) -> None:
+        if self.is_ended():
+            return
+
         player = self.match_controller.current_player()
 
         if player is None or not player.is_human:
@@ -127,6 +137,10 @@ class GameController:
         player.select_hand_piece(side_or_piece, piece)
 
     def handle_promotion_choice(self, promote: bool) -> None:
+        if self.is_ended():
+            self._clear_promotion_ui()
+            return
+
         player = self.match_controller.current_player()
 
         if player is None or not player.is_human:
@@ -275,7 +289,7 @@ class GameController:
         return self.match_clock.display_text()
     
     def is_ended(self) -> bool:
-        return self.game_state == "ended"
+        return self.match_controller.is_ended()
     
     def check_timeout(self) -> bool:
         timed_out = self.match_controller.check_timeout()
@@ -570,19 +584,19 @@ class HumanPlayer:
         self.game_controller._set_status("持ち駒の選択を解除しました。")
 
 class AIWorker(QObject):
-    move_ready = Signal(object)
-    error = Signal(str)
+    move_ready = Signal(object, object)
+    error = Signal(object, str)
     debug_log = Signal(str)
 
     def __init__(
         self,
-        side: str,
+        request: SearchRequest,
         engine_path: str,
         position_command: str,
         go_option: str,
     ) -> None:
         super().__init__()
-        self.side = side
+        self.request = request
         self.engine_path = engine_path
         self.position_command = position_command
         self.go_option = go_option
@@ -590,7 +604,7 @@ class AIWorker(QObject):
     def run(self) -> None:
         process = USIProcess(
             self.engine_path,
-            engine_name=self.side,
+            engine_name=self.request.side,
             log_callback=self.debug_log.emit,
         )
 
@@ -602,15 +616,16 @@ class AIWorker(QObject):
             parser.send(self.position_command)
 
             move = parser.go(self.go_option)
-            self.move_ready.emit(move)
+            self.move_ready.emit(self.request, move)
 
         except Exception as exc:
-            self.debug_log.emit(f"[{self.side}] エラー: {exc}")
-            self.error.emit(str(exc))
+            self.error.emit(self.request, str(exc))
 
         finally:
             process.stop()
 class AIPlayer(QObject):
+    idle = Signal(object)
+
     def __init__(
         self,
         side: str,
@@ -627,6 +642,11 @@ class AIPlayer(QObject):
 
         self._thread: QThread | None = None
         self._worker: AIWorker | None = None
+        self._pending_request: SearchRequest | None = None
+
+    @property
+    def is_busy(self) -> bool:
+        return self._thread is not None
 
     @property
     def is_human(self) -> bool:
@@ -635,16 +655,17 @@ class AIPlayer(QObject):
     def set_match_controller(self, controller: MatchController) -> None:
         self.match_controller = controller
 
-    def start_turn(self, position: Position) -> None:
-        if self.match_controller is None:
+    def start_turn(self, request: SearchRequest) -> None:
+        if self.match_controller is None or not self.match_controller.is_current_search(request):
             return
 
         if self._thread is not None:
-            self._on_debug_log(f"[{self.side}] すでにAI思考中です。")
+            # 新規対局などで同じプレイヤーを使う場合は、旧スレッドの終了後に開始する。
+            self._pending_request = request
             return
 
         if not self.engine_path:
-            self._on_error("AIエンジンのパスが設定されていません。")
+            self._on_error(request, "AIエンジンのパスが設定されていません。")
             return
 
         position_command = self.match_controller.get_position_command()
@@ -659,7 +680,7 @@ class AIPlayer(QObject):
 
         self._thread = QThread()
         self._worker = AIWorker(
-            side=self.side,
+            request=request,
             engine_path=self.engine_path,
             position_command=position_command,
             go_option=go_option,
@@ -676,27 +697,35 @@ class AIPlayer(QObject):
         self._worker.error.connect(self._thread.quit)
 
         self._thread.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._thread.deleteLater)
         self._thread.finished.connect(self._clear_worker_refs)
+        self._thread.finished.connect(self._thread.deleteLater)
 
         self._thread.start()
 
+    @Slot()
     def _clear_worker_refs(self) -> None:
         self._worker = None
         self._thread = None
+        request = self._pending_request
+        self._pending_request = None
+        if request is not None:
+            self.start_turn(request)
+        if not self.is_busy:
+            self.idle.emit(self)
 
+    @Slot(str)
     def _on_debug_log(self, text: str) -> None:
         if self.debug_log_callback is not None:
             self.debug_log_callback(text)
         else:
             print(text)
 
-    def _on_move_ready(self, move: Move) -> None:
+    @Slot(object, object)
+    def _on_move_ready(self, request: SearchRequest, move: Move) -> None:
         if self.match_controller is not None:
-            self.match_controller.submit_move(move)
+            self.match_controller.submit_ai_move(request, move)
 
-    def _on_error(self, message: str) -> None:
-        self._on_debug_log(f"[{self.side}] AIエラー: {message}")
-
-        if self.match_controller is not None:
-            self.match_controller.set_status(f"AIエラー: {message}")
+    @Slot(object, str)
+    def _on_error(self, request: SearchRequest, message: str) -> None:
+        if self.match_controller is not None and self.match_controller.submit_ai_error(request, message):
+            self._on_debug_log(f"[{self.side}] AIエラー: {message}")

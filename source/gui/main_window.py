@@ -334,7 +334,6 @@ class MainWindow(QMainWindow):
         if self.match_setting_dialog.exec():
             settings = self.match_setting_dialog.get_settings()
             self.controller.new_game_from_settings(settings)
-            self._set_status("対局を開始しました。")
 
     # =========================
     # 表示UI

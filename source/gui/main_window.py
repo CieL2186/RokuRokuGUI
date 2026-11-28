@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QResizeEvent
+from PySide6.QtGui import QCloseEvent, QFont, QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -75,6 +75,9 @@ class MainWindow(QMainWindow):
         self.clock_timer = QTimer(self)
         self.clock_timer.timeout.connect(self._update_clock_label)
         self.clock_timer.start(200)
+        self._close_retry = QTimer(self)
+        self._close_retry.setSingleShot(True)
+        self._close_retry.timeout.connect(self.close)
 
         self.controller = GameController(
             board_widget=self.board_widget,
@@ -296,6 +299,18 @@ class MainWindow(QMainWindow):
         y = max(0, min(y, max_y))
 
         self.promotion_widget.move(x, y)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.controller.drain_ai_turns():
+            event.ignore()
+            if self.isEnabled():
+                self.setEnabled(False)
+                self._set_status("AI エンジンの終了を待っています。")
+            if not self._close_retry.isActive():
+                self._close_retry.start(50)
+            return
+        self._close_retry.stop()
+        super().closeEvent(event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

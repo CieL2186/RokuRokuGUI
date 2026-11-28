@@ -1,68 +1,47 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import Enum
+import re
+
 from source.core.move import Move
-from source.engine.usi_process import USIProcess
+
+
+class ResponseKind(Enum):
+    USI_OK = "usiok"
+    READY_OK = "readyok"
+    BEST_MOVE = "bestmove"
+    INFO = "info"
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class USIResponse:
+    kind: ResponseKind
+    text: str
 
 
 class USIParser:
-    def __init__(self, process: USIProcess) -> None:
-        self.process = process
-
-    def initialize(self) -> None:
-        self.send("usi")
-        self.wait_until("usiok")
-
-        self.send("isready")
-        self.wait_until("readyok")
-
-    def send(self, command: str) -> None:
-        self.process.send_line(command)
-
-    def wait_until(self, expected: str) -> None:
-        while True:
-            line = self.process.read_line()
-            if line == expected:
-                return
-
-    def position_startpos(self, moves: list[Move]) -> None:
-        if not moves:
-            self.send("position startpos")
-            return
-
-        move_text = " ".join(move.to_usi() for move in moves)
-        self.send(f"position startpos moves {move_text}")
-
-    def go(self, option: str = "btime 1000 wtime 1000 byoyomi 1000") -> Move:
-        self.send(f"go depth 1")
-
-        while True:
-            line = self.process.read_line()
-
-            if line.startswith("bestmove"):
-                parts = line.split()
-                if len(parts) < 2:
-                    raise RuntimeError("Invalid bestmove response.")
-
-                return move_from_usi(parts[1])
+    @staticmethod
+    def parse(line: str) -> USIResponse:
+        parts = line.split(maxsplit=1)
+        command = parts[0] if parts else ""
+        text = parts[1] if len(parts) == 2 else ""
+        try:
+            kind = ResponseKind(command)
+        except ValueError:
+            kind = ResponseKind.OTHER
+        return USIResponse(kind, text)
 
 
 def move_from_usi(text: str) -> Move:
     if text == "resign":
-        raise RuntimeError("Engine resigned.")
+        raise ValueError("Engine resigned.")
 
-    if "*" in text:
-        piece, to_square = text.split("*", 1)
-        return Move(
-            from_square=None,
-            to_square=to_square,
-            drop_piece=piece,
-        )
+    if re.fullmatch(r"[A-Z]\*[1-6][a-f]", text):
+        return Move(from_square=None, to_square=text[2:], drop_piece=text[0])
 
-    promote = text.endswith("+")
-    raw = text[:-1] if promote else text
+    if not re.fullmatch(r"[1-6][a-f][1-6][a-f]\+?", text):
+        raise ValueError(f"Invalid bestmove response: {text}")
 
-    return Move(
-        from_square=raw[:2],
-        to_square=raw[2:4],
-        promote=promote,
-    )
+    return Move(from_square=text[:2], to_square=text[2:4], promote=text.endswith("+"))

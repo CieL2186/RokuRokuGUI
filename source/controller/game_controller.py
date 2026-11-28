@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from source.core import rules
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_controller import MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
-from source.engine.usi_process import USIProcess
-from source.engine.usi_parser import USIParser
+from source.engine.ai_worker import AIWorker, EngineSearch
 
 
 class GameController:
@@ -287,6 +287,16 @@ class GameController:
             return "先手: --:-- / 後手: --:--"
 
         return self.match_clock.display_text()
+
+    def drain_ai_turns(self) -> bool:
+        # 毎手起動のワーカーが通常の期限付き終了を完了するまで待つ。
+        for player in (self.black_player, self.white_player):
+            if isinstance(player, AIPlayer):
+                player.discard_results()
+        return bool(self._retired_ai_players) or any(
+            isinstance(player, AIPlayer) and player.is_busy
+            for player in (self.black_player, self.white_player)
+        )
     
     def is_ended(self) -> bool:
         return self.match_controller.is_ended()
@@ -583,46 +593,6 @@ class HumanPlayer:
         self.game_controller._notify_hand_selection(None, None)
         self.game_controller._set_status("持ち駒の選択を解除しました。")
 
-class AIWorker(QObject):
-    move_ready = Signal(object, object)
-    error = Signal(object, str)
-    debug_log = Signal(str)
-
-    def __init__(
-        self,
-        request: SearchRequest,
-        engine_path: str,
-        position_command: str,
-        go_option: str,
-    ) -> None:
-        super().__init__()
-        self.request = request
-        self.engine_path = engine_path
-        self.position_command = position_command
-        self.go_option = go_option
-
-    def run(self) -> None:
-        process = USIProcess(
-            self.engine_path,
-            engine_name=self.request.side,
-            log_callback=self.debug_log.emit,
-        )
-
-        try:
-            process.start()
-
-            parser = USIParser(process)
-            parser.initialize()
-            parser.send(self.position_command)
-
-            move = parser.go(self.go_option)
-            self.move_ready.emit(self.request, move)
-
-        except Exception as exc:
-            self.error.emit(self.request, str(exc))
-
-        finally:
-            process.stop()
 class AIPlayer(QObject):
     idle = Signal(object)
 
@@ -643,6 +613,11 @@ class AIPlayer(QObject):
         self._thread: QThread | None = None
         self._worker: AIWorker | None = None
         self._pending_request: SearchRequest | None = None
+        self._discard_results = False
+
+    def discard_results(self) -> None:
+        self._discard_results = True
+        self._pending_request = None
 
     @property
     def is_busy(self) -> bool:
@@ -656,7 +631,8 @@ class AIPlayer(QObject):
         self.match_controller = controller
 
     def start_turn(self, request: SearchRequest) -> None:
-        if self.match_controller is None or not self.match_controller.is_current_search(request):
+        if (self._discard_results or self.match_controller is None
+                or not self.match_controller.is_current_search(request)):
             return
 
         if self._thread is not None:
@@ -680,30 +656,41 @@ class AIPlayer(QObject):
 
         self._thread = QThread()
         self._worker = AIWorker(
-            request=request,
+            side=self.side,
             engine_path=self.engine_path,
-            position_command=position_command,
-            go_option=go_option,
+            single_search=EngineSearch(request, position_command),
         )
         self._worker.moveToThread(self._thread)
 
-        self._thread.started.connect(self._worker.run)
+        self._thread.started.connect(self._worker.start)
 
         self._worker.debug_log.connect(self._on_debug_log)
         self._worker.move_ready.connect(self._on_move_ready)
         self._worker.error.connect(self._on_error)
 
-        self._worker.move_ready.connect(self._thread.quit)
-        self._worker.error.connect(self._thread.quit)
+        self._worker.finished.connect(self._thread.quit)
 
         self._thread.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._clear_worker_refs)
-        self._thread.finished.connect(self._thread.deleteLater)
+        reaper = QTimer(self)
+        reaper.setSingleShot(True)
+        reaper.setInterval(1)
+        reaper.timeout.connect(partial(self._finish_thread, self._thread, reaper))
+        self._thread.finished.connect(reaper.start)
 
         self._thread.start()
 
-    @Slot()
-    def _clear_worker_refs(self) -> None:
+    def _finish_thread(self, thread: QThread, reaper: QTimer) -> None:
+        if self._thread is not thread:
+            reaper.deleteLater()
+            return
+
+        # finished の通知後も、ワーカー側で deleteLater の処理が続く。
+        if not thread.wait(0):
+            reaper.start()
+            return
+
+        reaper.deleteLater()
+        thread.deleteLater()
         self._worker = None
         self._thread = None
         request = self._pending_request
@@ -722,10 +709,12 @@ class AIPlayer(QObject):
 
     @Slot(object, object)
     def _on_move_ready(self, request: SearchRequest, move: Move) -> None:
-        if self.match_controller is not None:
+        if not self._discard_results and self.match_controller is not None:
             self.match_controller.submit_ai_move(request, move)
 
     @Slot(object, str)
-    def _on_error(self, request: SearchRequest, message: str) -> None:
-        if self.match_controller is not None and self.match_controller.submit_ai_error(request, message):
+    def _on_error(self, request: SearchRequest | None, message: str) -> None:
+        if (not self._discard_results and request is not None
+                and self.match_controller is not None
+                and self.match_controller.submit_ai_error(request, message)):
             self._on_debug_log(f"[{self.side}] AIエラー: {message}")

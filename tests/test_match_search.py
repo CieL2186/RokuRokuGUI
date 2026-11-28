@@ -1,14 +1,20 @@
-import threading
+from functools import partial
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QCoreApplication, QThread
+from PySide6.QtCore import QThread
+from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer, GameController
 from source.controller.match_clock import ClockResult, MatchClock
 from source.controller.match_controller import GameState, MatchController
+from source.engine.ai_worker import AIWorker
 from source.core.move import Move
 
 
@@ -158,7 +164,8 @@ class MatchSearchTest(unittest.TestCase):
 class QtSearchDeliveryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = QCoreApplication.instance() or QCoreApplication([])
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        cls.app = QApplication.instance() or QApplication([])
 
     def wait_until(self, predicate):
         deadline = time.monotonic() + 3
@@ -174,59 +181,43 @@ class QtSearchDeliveryTest(unittest.TestCase):
                 self.check_delayed_notification(fail)
 
     def check_delayed_notification(self, fail):
-        started = threading.Event()
-        release = threading.Event()
-        sent = []
+        logs = []
         status = []
         callback_threads = []
-
-        class Engine:
-            def __init__(self, *args, **kwargs):
-                self.replies = iter(("usiok", "readyok", f"bestmove {FIRST_MOVE.to_usi()}"))
-
-            def start(self):
-                started.set()
-                if not release.wait(5) or fail:
-                    raise RuntimeError("旧エンジンの失敗")
-
-            def send_line(self, line):
-                sent.append(line)
-
-            def read_line(self):
-                return next(self.replies)
-
-            def stop(self):
-                pass
 
         def record_status(message):
             status.append(message)
             callback_threads.append(QThread.currentThread())
 
         board = Mock(spec=[])
-        controller = GameController(board, status_callback=record_status)
-        settings = {"black_player": "AI", "white_player": "Human", "black_engine_path": "test"}
-        with patch("source.controller.game_controller.USIProcess", Engine):
-            controller.new_game_from_settings(settings)
-            old = controller.black_player
-            self.assertIsInstance(old, AIPlayer)
-            delivery = []
-            old._worker.move_ready.connect(lambda request, move: delivery.append((request, move)))
-            old._worker.error.connect(lambda request, error: delivery.append((request, error)))
-            try:
-                self.wait_until(started.is_set)
-                controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
-                self.assertIn(old, controller._retired_ai_players)
-                status_after_switch = status[:]
-            finally:
-                release.set()
-                self.wait_until(lambda: not old.is_busy)
+        controller = GameController(board, status_callback=record_status, debug_log_callback=logs.append)
+        settings = {"black_player": "AI", "white_player": "Human", "black_engine_path": sys._base_executable}
+        fixture = Path(__file__).parent / "fixtures" / "usi_engine.py"
+        with TemporaryDirectory() as directory:
+            release = Path(directory) / "release"
+            arguments = ("-u", str(fixture), "gated_exit" if fail else "gated_move", str(release))
+            with patch("source.controller.game_controller.AIWorker", partial(AIWorker, arguments=arguments)):
+                controller.new_game_from_settings(settings)
+                old = controller.black_player
+                self.assertIsInstance(old, AIPlayer)
+                delivery = []
+                old._worker.move_ready.connect(lambda request, move: delivery.append((request, move)))
+                old._worker.error.connect(lambda request, error: delivery.append((request, error)))
+                try:
+                    self.wait_until(lambda: any("< info string searching" in line for line in logs))
+                    controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
+                    self.assertIn(old, controller._retired_ai_players)
+                    status_after_switch = status[:]
+                finally:
+                    release.touch()
+                    self.wait_until(lambda: not old.is_busy)
         self.assertEqual(len(delivery), 1)
         self.assertEqual(status, status_after_switch)
         self.assertEqual(controller.position.get_move_history(), [])
         self.assertNotIn(old, controller._retired_ai_players)
         self.assertTrue(all(thread == self.app.thread() for thread in callback_threads))
         if not fail:
-            self.assertIn("go depth 1", sent)
+            self.assertIn("[black] > go depth 1", logs)
 
 
 if __name__ == "__main__":

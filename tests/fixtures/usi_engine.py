@@ -1,0 +1,70 @@
+"""Controllable USI child process for QProcess integration tests."""
+
+import os
+from pathlib import Path
+import random
+import sys
+import time
+
+
+mode = sys.argv[1]
+position = ""
+
+
+def gui_move():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from source.core.position import Position
+    from source.engine.usi_parser import move_from_usi
+
+    board = Position()
+    moves = position.partition(" moves ")[2].split()
+    for move in moves:
+        if not board.do_move(move_from_usi(move)):
+            raise ValueError(f"Illegal position history: {move}")
+    if len(moves) < 12:
+        piece = "KGSNLR"[len(moves) // 2]
+        return f"{piece}*{'654321'[len(moves) // 2]}a"
+    legal = board.get_all_legal_moves()
+    captures = [move for move in legal if board.get_piece_at(move.to_square)]
+    return random.Random(len(moves)).choice(captures or legal).to_usi() if legal else "resign"
+
+
+for line in sys.stdin:
+    command = line.strip()
+    if command == "usi":
+        if mode != "no_usi":
+            print(f"id name test-engine-{os.getpid()}\nusiok", flush=True)
+    elif command == "isready":
+        if mode != "no_ready":
+            print("readyok", flush=True)
+    elif command.startswith("position "):
+        position = command
+    elif command.startswith("go "):
+        print(f"info string searching {command} pid={os.getpid()}", flush=True)
+        print("bestmove K*1f", file=sys.stderr, flush=True)
+        if mode in ("no_search", "hold", "no_stop"):
+            continue
+        if mode in ("gated_move", "gated_exit"):
+            deadline = time.monotonic() + 5
+            while not Path(sys.argv[2]).exists() and time.monotonic() < deadline:
+                time.sleep(0.005)
+        if mode in ("crash", "gated_exit"):
+            os._exit(7)
+        if mode == "invalid":
+            print("bestmove invalid", flush=True)
+            continue
+        moves = position.partition(" moves ")[2].split()
+        next_move = ("K*6f", "K*6a", "G*5f", "G*5a", "S*4f", "S*4a")
+        print("info depth 1\r\nbest", end="", flush=True)
+        time.sleep(0.015)
+        move = gui_move() if mode == "gui" else next_move[len(moves) % len(next_move)]
+        print(f"move {move}\r", flush=True)
+    elif command == "stop":
+        if mode in ("hold", "no_search"):
+            time.sleep(0.015)
+            print("bestmove K*1f", flush=True)
+            mode = "normal"
+    elif command == "quit" and mode != "ignore_quit":
+        break
+if mode == "ignore_quit":
+    time.sleep(10)

@@ -1,210 +1,75 @@
 from __future__ import annotations
 
-import subprocess
-import threading
-from collections.abc import Callable
+import locale
 from pathlib import Path
 
+from PySide6.QtCore import QObject, QProcess, Signal, SignalInstance, Slot
 
-class USIProcess:
-    def __init__(
-        self,
-        engine_path: str,
-        engine_name: str = "engine",
-        log_callback: Callable[[str], None] | None = None,
-    ) -> None:
-        self.engine_path = engine_path
-        self.engine_name = engine_name
-        self.log_callback = log_callback
 
-        self.proc: subprocess.Popen[str] | None = None
-        self._stderr_thread: threading.Thread | None = None
-        self._eof_logged = False
+class USIProcess(QObject):
+    started = Signal()
+    stdout_line = Signal(str)
+    stderr_line = Signal(str)
+    error = Signal(str)
+    finished = Signal(int, object)
 
-    def _log(self, text: str) -> None:
-        message = f"[{self.engine_name}] {text}"
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._process = QProcess(self)
+        self._stdout = bytearray()
+        self._stderr = bytearray()
+        self._encoding = locale.getpreferredencoding(False)
+        self._process.started.connect(self.started)
+        self._process.readyReadStandardOutput.connect(self._read_stdout)
+        self._process.readyReadStandardError.connect(self._read_stderr)
+        self._process.errorOccurred.connect(self._on_error)
+        self._process.finished.connect(self._on_finished)
 
-        if self.log_callback is not None:
-            self.log_callback(message)
-        else:
-            print(message)
+    @property
+    def is_running(self) -> bool:
+        return self._process.state() != QProcess.ProcessState.NotRunning
 
-    def start(self) -> None:
-        engine_file = Path(self.engine_path)
+    @property
+    def process_id(self) -> int:
+        return self._process.processId()
 
-        if not engine_file.exists():
-            raise FileNotFoundError(f"エンジンが見つかりません: {self.engine_path}")
+    def start(self, engine_path: str, arguments: tuple[str, ...] = ()) -> None:
+        engine_file = Path(engine_path).absolute()
+        self._process.setWorkingDirectory(str(engine_file.parent))
+        self._process.start(str(engine_file), list(arguments))
 
-        # 重要:
-        # nn.bin などを相対パスで読むエンジンが多いので、
-        # 作業ディレクトリをエンジンexeのあるフォルダにする。
-        work_dir = engine_file.parent
+    def send_line(self, line: str) -> bool:
+        data = (line + "\n").encode(self._encoding)
+        return self._process.write(data) == len(data)
 
-        self._log(f"start: {engine_file}")
-        self._log(f"cwd: {work_dir}")
+    def kill(self) -> None:
+        self._process.kill()
 
-        try:
-            self.proc = subprocess.Popen(
-                [str(engine_file)],
-                cwd=str(work_dir),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-            )
-        except Exception as exc:
-            self._log(f"起動失敗: {exc}")
-            raise
+    def _receive(self, data: bytes, buffer: bytearray, signal: SignalInstance) -> None:
+        buffer.extend(data)
+        lines = buffer.split(b"\n")
+        buffer[:] = lines.pop()
+        for line in lines:
+            signal.emit(line.rstrip(b"\r").decode(self._encoding, errors="replace"))
 
-        self._start_stderr_reader()
+    @Slot()
+    def _read_stdout(self) -> None:
+        self._receive(bytes(self._process.readAllStandardOutput()), self._stdout, self.stdout_line)
 
-    def send_line(self, line: str) -> None:
-        if self.proc is None or self.proc.stdin is None:
-            raise RuntimeError("Engine process is not running.")
+    @Slot()
+    def _read_stderr(self) -> None:
+        self._receive(bytes(self._process.readAllStandardError()), self._stderr, self.stderr_line)
 
-        if self.proc.poll() is not None:
-            raise RuntimeError(
-                f"Engine process already exited. exit_code={self.proc.returncode}"
-            )
+    @Slot(QProcess.ProcessError)
+    def _on_error(self, error: QProcess.ProcessError) -> None:
+        self.error.emit(f"{error.name}: {self._process.errorString()}")
 
-        self._log(f"> {line}")
-
-        try:
-            self.proc.stdin.write(line + "\n")
-            self.proc.stdin.flush()
-        except Exception as exc:
-            self._log(f"送信失敗: {exc}")
-            raise
-
-    def read_line(self) -> str:
-        if self.proc is None or self.proc.stdout is None:
-            raise RuntimeError("Engine process is not running.")
-
-        try:
-            line = self.proc.stdout.readline()
-        except Exception as exc:
-            self._log(f"受信失敗: {exc}")
-            raise
-
-        # エンジンが終了すると stdout.readline() は "" を返す。
-        # ここで "" を返してしまうと USIParser 側の while True が回り続けて
-        # EOFログが無限に出るので、必ず例外で止める。
-        if line == "":
-            exit_code = self.proc.poll()
-
-            if not self._eof_logged:
-                self._eof_logged = True
-                self._log(f"EOF: engine process ended. exit_code={exit_code}")
-
-            raise RuntimeError(
-                f"Engine process ended unexpectedly. exit_code={exit_code}"
-            )
-
-        line = line.rstrip("\r\n")
-
-        if self._should_log_stdout_line(line):
-            self._log(f"< {line}")
-
-        return line
-
-    def stop(self) -> None:
-        if self.proc is None:
-            return
-
-        proc = self.proc
-
-        if proc.poll() is not None:
-            self._log(f"stop: process already ended. exit_code={proc.returncode}")
-            self.proc = None
-            return
-
-        self._log("stop")
-
-        try:
-            self.send_line("quit")
-        except Exception:
-            pass
-
-        try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            self._log("terminate timeout. kill process.")
-            proc.kill()
-        except Exception as exc:
-            self._log(f"stop error: {exc}")
-
-        self.proc = None
-
-    def _start_stderr_reader(self) -> None:
-        if self.proc is None or self.proc.stderr is None:
-            return
-
-        proc = self.proc
-        stderr = self.proc.stderr
-
-        def read_stderr() -> None:
-            while True:
-                try:
-                    line = stderr.readline()
-                except Exception:
-                    break
-
-                if line == "":
-                    break
-
-                self._log(f"! {line.rstrip()}")
-
-        self._stderr_thread = threading.Thread(
-            target=read_stderr,
-            daemon=True,
-        )
-        self._stderr_thread.start()
-
-    def _should_log_stdout_line(self, line: str) -> bool:
-        if line == "":
-            return False
-
-        # USIとして重要なもの
-        if line == "usiok":
-            return True
-
-        if line == "readyok":
-            return True
-
-        if line.startswith("bestmove"):
-            return True
-
-        if line.startswith("info "):
-            return True
-
-        if line.startswith("id "):
-            return True
-
-        # option は全部出すと多すぎるので、重要なものだけ残す
-        if line.startswith("option name "):
-            important_options = [
-                "EvalDir",
-                "BookFile",
-                "BookDir",
-                "USI_OwnBook",
-                "Threads",
-                "USI_Hash",
-                "MultiPV",
-                "ResignValue",
-            ]
-            return any(f"option name {name}" in line for name in important_options)
-
-        # エラー系は残す
-        lower = line.lower()
-        if "error" in lower:
-            return True
-
-        if "can't read" in lower:
-            return True
-
-        if "failed" in lower:
-            return True
-
-        return False
+    @Slot(int, QProcess.ExitStatus)
+    def _on_finished(self, exit_code: int, status: QProcess.ExitStatus) -> None:
+        self._read_stdout()
+        self._read_stderr()
+        if self._stderr:
+            self.stderr_line.emit(self._stderr.decode(self._encoding, errors="replace"))
+        self._stdout.clear()
+        self._stderr.clear()
+        self.finished.emit(exit_code, status)

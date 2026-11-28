@@ -4,11 +4,12 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import time
+from threading import Event
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer, GameController
@@ -200,21 +201,24 @@ class QtSearchDeliveryTest(unittest.TestCase):
                 controller.new_game_from_settings(settings)
                 old = controller.black_player
                 self.assertIsInstance(old, AIPlayer)
-                delivery = []
-                old._worker.move_ready.connect(lambda request, move: delivery.append((request, move)))
-                old._worker.error.connect(lambda request, error: delivery.append((request, error)))
+                queued = Event()
+                notification = old._worker.error if fail else old._worker.move_ready
+                notification.connect(lambda *_: queued.set(), Qt.ConnectionType.DirectConnection)
                 try:
                     self.wait_until(lambda: any("< info string searching" in line for line in logs))
+                    # Queue the real notification while the GUI thread is still on the old match.
+                    release.touch()
+                    self.assertTrue(queued.wait(2))
                     controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
-                    self.assertIn(old, controller._retired_ai_players)
-                    status_after_switch = status[:]
+                    self.assertIn(old, controller._engines.values())
+                    self.assertEqual(controller.match_controller.state, GameState.ENDED)
+                    self.wait_until(lambda: controller.match_controller.state == GameState.WAIT_HUMAN)
                 finally:
                     release.touch()
-                    self.wait_until(lambda: not old.is_busy)
-        self.assertEqual(len(delivery), 1)
-        self.assertEqual(status, status_after_switch)
+                    self.wait_until(lambda: not controller.drain_ai_turns())
+        self.assertFalse(any("AIエラー" in message for message in status))
         self.assertEqual(controller.position.get_move_history(), [])
-        self.assertNotIn(old, controller._retired_ai_players)
+        self.assertFalse(old.is_busy)
         self.assertTrue(all(thread == self.app.thread() for thread in callback_threads))
         if not fail:
             self.assertIn("[black] > go depth 1", logs)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, auto
+from threading import Event
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
@@ -55,7 +56,7 @@ class AIWorker(QObject):
         *,
         arguments: tuple[str, ...] = (),
         timeouts: EngineTimeouts = EngineTimeouts(),
-        single_search: EngineSearch | None = None,
+        closing_requested: Event | None = None,
     ) -> None:
         super().__init__()
         self.side = side
@@ -63,9 +64,10 @@ class AIWorker(QObject):
         self.arguments = arguments
         self.timeouts = timeouts
         self.state = EngineState.CREATED
-        self._single_search = single_search
-        self._active_search = single_search
+        self._closing_requested = closing_requested
+        self._active_search: EngineSearch | None = None
         self._closing = False
+        self._gameover_result: str | None = None
         self._reported_failure = False
         self._process: USIProcess | None = None
         self._deadline: QTimer | None = None
@@ -73,6 +75,9 @@ class AIWorker(QObject):
     @Slot()
     def start(self) -> None:
         if self.state != EngineState.CREATED:
+            return
+        if self._closing_requested is not None and self._closing_requested.is_set():
+            self._finish()
             return
         self._process = USIProcess(self)
         self._deadline = QTimer(self)
@@ -95,6 +100,8 @@ class AIWorker(QObject):
 
     @Slot(object)
     def search(self, search: EngineSearch) -> None:
+        if self._closing_requested is not None and self._closing_requested.is_set():
+            return
         if self.state != EngineState.READY or search.request.side != self.side:
             self.search_rejected.emit(search.request, f"探索を受け付けられません: {self.state.name}")
             return
@@ -112,8 +119,12 @@ class AIWorker(QObject):
         self._send("stop")
 
     @Slot()
-    def shutdown(self) -> None:
+    @Slot(object)
+    def shutdown(self, gameover_result: str | None = None) -> None:
+        if self._closing or self.state in (EngineState.QUITTING, EngineState.FINISHED):
+            return
         self._closing = True
+        self._gameover_result = gameover_result
         if self.state == EngineState.SEARCHING:
             self.stop_search()
         elif self.state != EngineState.STOPPING:
@@ -156,10 +167,7 @@ class AIWorker(QObject):
         elif self.state == EngineState.WAIT_READY_OK and response.kind == ResponseKind.READY_OK:
             if self._send("usinewgame"):
                 self._transition(EngineState.READY)
-                if self._single_search is not None:
-                    self.search(self._single_search)
-                else:
-                    self.ready.emit(self._process.process_id)
+                self.ready.emit(self._process.process_id)
         elif response.kind == ResponseKind.BEST_MOVE and self.state in (
             EngineState.SEARCHING, EngineState.STOPPING,
         ):
@@ -191,8 +199,6 @@ class AIWorker(QObject):
 
         self._active_search = None
         self._transition(EngineState.READY)
-        if self._single_search is not None:
-            self._quit()
         self.move_ready.emit(search.request, move)
 
     @Slot(str)
@@ -227,11 +233,15 @@ class AIWorker(QObject):
         if self.state in (EngineState.QUITTING, EngineState.FINISHED):
             return
         was_starting = self.state == EngineState.STARTING
+        result = self._gameover_result if self.state == EngineState.READY else None
         self._transition(EngineState.QUITTING, self.timeouts.quit_ms)
         if self._process is None or not self._process.is_running:
             self._finish()
-        elif not was_starting and not self._send("quit"):
-            self._process.kill()
+        elif not was_starting:
+            if result is not None:
+                self._send(f"gameover {result}")
+            if not self._send("quit"):
+                self._process.kill()
 
     @Slot(str)
     def _on_process_error(self, message: str) -> None:

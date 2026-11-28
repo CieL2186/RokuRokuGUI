@@ -4,13 +4,15 @@ from pathlib import Path
 import sys
 import time
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer
-from source.controller.match_controller import SearchRequest
+from source.controller.match_controller import GameState, SearchRequest
+from source.core.move import Move
 from source.engine.ai_worker import AIWorker, EngineSearch, EngineState, EngineTimeouts
 from source.engine.usi_process import USIProcess
 from source.gui.main_window import MainWindow
@@ -50,27 +52,28 @@ class EngineCommunicationTest(unittest.TestCase):
         reaper = Mock()
         player._thread = old_thread
         player._worker = worker
-        player._pending_request = SECOND.request
-
-        with patch.object(player, "start_turn") as start_turn:
+        player._reaper = reaper
+        idle = Mock()
+        with patch.object(player, "idle", idle):
             player._finish_thread(old_thread, reaper)
             self.assertIs(player._thread, old_thread)
             self.assertIs(player._worker, worker)
-            self.assertIs(player._pending_request, SECOND.request)
+            self.assertIs(player._reaper, reaper)
             reaper.start.assert_called_once_with()
             old_thread.wait.assert_called_once_with(0)
             old_thread.deleteLater.assert_not_called()
-            start_turn.assert_not_called()
+            idle.emit.assert_not_called()
 
-            def start_pending(request):
+            def check_idle(owner):
+                self.assertIs(owner, player)
                 self.assertIsNone(player._thread)
                 self.assertIsNone(player._worker)
-                self.assertIsNone(player._pending_request)
+                self.assertIsNone(player._reaper)
                 old_thread.deleteLater.assert_called_once_with()
 
-            start_turn.side_effect = start_pending
+            idle.emit.side_effect = check_idle
             player._finish_thread(old_thread, reaper)
-            start_turn.assert_called_once_with(SECOND.request)
+            idle.emit.assert_called_once_with(player)
             reaper.deleteLater.assert_called_once_with()
             self.assertEqual(old_thread.wait.call_count, 2)
             old_thread.wait.assert_called_with(0)
@@ -135,7 +138,7 @@ class EngineCommunicationTest(unittest.TestCase):
     def stop_worker(self, commands, thread):
         if not thread.isFinished():
             commands.shutdown.emit()
-            self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.wait(0))
         self.assertEqual(self.completion, [(EngineState.FINISHED, False)])
 
     def test_two_searches_reuse_pid_and_decode_split_lines(self):
@@ -256,12 +259,11 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertIn("[black] quit timeout. kill process.", self.logs)
         self.assertEqual(self.errors, [])
 
-    def test_ai_vs_ai_continues_through_thread_cleanup_and_window_closes(self):
+    def test_ai_vs_ai_reuses_both_engines_and_window_closes(self):
         window = MainWindow()
         logs = []
         window.controller._debug_log_callback = logs.append
         window.show()
-        # A slow quit forces a same-seat request to arrive before its old thread finishes.
         factory = partial(
             AIWorker,
             arguments=("-u", str(FIXTURE), "ignore_quit"),
@@ -275,7 +277,9 @@ class EngineCommunicationTest(unittest.TestCase):
                     "black_engine_path": PYTHON,
                     "white_engine_path": PYTHON,
                 })
-                self.wait_until(lambda: window.controller.black_player._pending_request is not None)
+                black = window.controller.black_player
+                white = window.controller.white_player
+                threads = (black._thread, white._thread)
                 self.wait_until(lambda: len(window.controller.position.get_move_history()) >= 4)
                 self.assertEqual(
                     [move.to_usi() for move in window.controller.position.get_move_history()[:4]],
@@ -283,6 +287,18 @@ class EngineCommunicationTest(unittest.TestCase):
                 )
                 self.assertGreaterEqual(logs.count("[black] > go depth 1"), 2)
                 self.assertGreaterEqual(logs.count("[white] > go depth 1"), 2)
+                self.assertEqual((black._thread, white._thread), threads)
+                self.assertIsNot(threads[0], threads[1])
+                pids = {
+                    side: {line.rsplit("pid=", 1)[-1] for line in logs
+                           if line.startswith(f"[{side}] < info string searching")}
+                    for side in ("black", "white")
+                }
+                self.assertEqual(len(pids["black"]), 1)
+                self.assertEqual(len(pids["white"]), 1)
+                self.assertNotEqual(pids["black"], pids["white"])
+                for side in pids:
+                    self.assertEqual(logs.count(f"[{side}] > usinewgame"), 1)
             finally:
                 moves_at_close = window.controller.position.get_move_history()
                 window.close()
@@ -290,3 +306,186 @@ class EngineCommunicationTest(unittest.TestCase):
                 self.assertFalse(window.controller.black_player.is_busy)
                 self.assertFalse(window.controller.white_player.is_busy)
                 self.assertEqual(window.controller.position.get_move_history(), moves_at_close)
+
+    def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, **settings):
+        window = MainWindow()
+        window.show()
+        controller = window.controller
+        logs = []
+        controller._debug_log_callback = logs.append
+        self.addCleanup(self.wait_until, lambda: not window.isVisible())
+        self.addCleanup(window.close)
+
+        def worker_factory(side, **kwargs):
+            mode = black if side == "black" else white
+            arguments = ("-u", str(FIXTURE), mode)
+            if release is not None:
+                arguments += (str(release),)
+            return AIWorker(side, **kwargs, arguments=arguments,
+                            timeouts=EngineTimeouts(initialization_ms=initialization_ms, quit_ms=250))
+
+        factory = patch("source.controller.game_controller.AIWorker", worker_factory)
+        factory.start()
+        self.addCleanup(factory.stop)
+        controller.new_game_from_settings({
+            "black_player": "AI" if black else "Human",
+            "white_player": "AI" if white else "Human",
+            "black_engine_path": PYTHON,
+            "white_engine_path": PYTHON,
+            **settings,
+        })
+        return window, controller, logs
+
+    def release_file(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name) / "ready"
+
+    def test_waits_for_both_engines_before_clock_and_first_search(self):
+        release = self.release_file()
+        window, controller, logs = self.start_gui_match("normal", "gated_ready", release=release)
+        self.addCleanup(release.touch)
+        self.wait_until(lambda: "[black] > usinewgame" in logs and len(controller._awaiting_ready) == 1)
+        self.assertEqual(controller.match_controller.state, GameState.PREPARING)
+        self.assertIsNone(controller.match_clock.turn_started_at)
+        self.assertIn("準備中", window.status_label.text())
+        self.assertFalse(any("> go" in line for line in logs))
+        release.touch()
+        self.wait_until(lambda: len(controller.position.get_move_history()) >= 2)
+        self.assertNotIn("準備中", window.status_label.text())
+
+    def test_preparing_blocks_human_input_and_undo(self):
+        release = self.release_file()
+        _, controller, logs = self.start_gui_match(None, "gated_ready", release=release)
+        self.addCleanup(release.touch)
+        self.wait_until(lambda: "[white] > isready" in logs)
+        controller.select_hand_piece("black", "K")
+        controller.handle_square_clicked("6f")
+        controller.undo_move()
+        self.assertIsNone(controller.black_player._selected_hand_piece)
+        self.assertEqual(controller.position.get_move_history(), [])
+        self.assertIsNone(controller.match_clock.turn_started_at)
+        release.touch()
+        self.wait_until(lambda: controller.match_controller.state == GameState.WAIT_HUMAN)
+        self.assertEqual(controller.match_clock.current_side, "black")
+
+    def test_new_game_while_preparing_only_runs_latest_request_after_reap(self):
+        release = self.release_file()
+        window, controller, logs = self.start_gui_match("gated_ready", None, release=release)
+        self.addCleanup(release.touch)
+        self.wait_until(lambda: "[black] > isready" in logs)
+        old = controller.black_player
+        controller.new_game_from_settings({"black_player": "AI", "white_player": "Human"})
+        controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
+        self.assertTrue(old.is_busy)
+        self.assertIn("回収中", window.status_label.text())
+        release.touch()
+        self.wait_until(lambda: controller.match_controller.state == GameState.WAIT_HUMAN)
+        self.assertFalse(old.is_busy)
+        self.assertFalse(any("> go" in line or "AIエラー" in line for line in logs))
+
+    def test_close_while_preparing_cancels_pending_new_game(self):
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                release = self.release_file()
+                window, controller, logs = self.start_gui_match("gated_ready", "normal", release=release)
+                try:
+                    self.wait_until(lambda: "[black] > isready" in logs)
+                    old = (controller.black_player, controller.white_player)
+                    if replace:
+                        controller.new_game_from_settings({
+                            "black_player": "AI", "white_player": "Human", "black_engine_path": PYTHON,
+                        })
+                    window.close()
+                    controller.new_game()
+                finally:
+                    release.touch()
+                    self.wait_until(lambda: not window.isVisible())
+                self.assertEqual((controller.black_player, controller.white_player), old)
+                self.assertFalse(any(player.is_busy for player in old))
+                self.assertFalse(any("> go" in line for line in logs))
+
+    def test_initialization_failure_reaps_other_engine_without_starting(self):
+        window, controller, logs = self.start_gui_match("normal", "no_ready", initialization_ms=700)
+        self.wait_until(lambda: "WAIT_READY_OK" in window.status_label.text() and not controller._engines)
+        self.assertIn("[black] > usinewgame", logs)
+        self.assertIn("[black] > quit", logs)
+        self.assertIsNone(controller.match_clock.turn_started_at)
+        self.assertFalse(any("> go" in line or "> gameover" in line for line in logs))
+
+    def test_idle_engine_failure_stops_match_and_reaps_peer(self):
+        release = self.release_file()
+        window, controller, logs = self.start_gui_match("hold", "idle_exit", release=release)
+        self.addCleanup(release.touch)
+        self.wait_until(lambda: any("[black] < info string searching" in line for line in logs))
+        release.touch()
+        self.wait_until(lambda: controller.match_controller.is_ended() and not controller._engines)
+        self.assertIn("後手 AIエラー", window.status_label.text())
+        self.assertIn("[black] > stop", logs)
+        self.assertFalse(any("> gameover" in line for line in logs))
+
+    def test_timeout_drains_bestmove_before_notifying_each_side(self):
+        _, controller, logs = self.start_gui_match(
+            "hold", "normal", time_mode="byoyomi", lose_on_time=True,
+            black_byoyomi_ms=30000, white_byoyomi_ms=30000,
+        )
+        self.wait_until(lambda: any("[black] < info string searching" in line for line in logs))
+        controller.match_clock.turn_started_at -= 31
+        self.assertTrue(controller.check_timeout())
+        self.wait_until(lambda: not controller._engines)
+        self.assertEqual(controller.position.get_move_history(), [])
+        black_sequence = ["[black] > stop", "[black] < bestmove K*1f",
+                          "[black] > gameover lose", "[black] > quit"]
+        indexes = [logs.index(line) for line in black_sequence]
+        self.assertEqual(indexes, sorted(indexes))
+        self.assertLess(logs.index("[white] > gameover win"), logs.index("[white] > quit"))
+
+    def test_normal_end_and_undo_reap_then_restore_clock_and_restart(self):
+        window, controller, logs = self.start_gui_match(
+            None, "ignore_quit", time_mode="main_time", black_main_time_min=1, white_main_time_min=1,
+        )
+        match = controller.match_controller
+        old = controller.white_player
+        match_id = match._match_id
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        controller.match_clock.turn_started_at -= 2
+        # Inject checkmate at the end of the second otherwise-legal placement.
+        with patch.object(controller.position, "is_checkmate",
+                          side_effect=lambda side: side == "black" and len(controller.position.move_history) == 2):
+            self.assertTrue(controller.submit_human_move(Move(None, "6f", drop_piece="K")))
+            old_request = match._active_search
+            self.wait_until(match.is_ended)
+        self.assertLess(controller.match_clock.remaining_ms["black"], 60_000)
+        controller.undo_move()
+        self.assertTrue(old.is_busy)
+        self.assertIn("回収中", window.status_label.text())
+        self.assertEqual(len(controller.position.get_move_history()), 2)
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.assertFalse(old.is_busy)
+        self.assertIsNot(controller.white_player, old)
+        self.assertGreater(match._match_id, match_id)
+        self.assertEqual(controller.position.get_move_history(), [])
+        self.assertEqual(window.move_list_widget.count(), 0)
+        self.assertEqual(controller.match_clock.remaining_ms, {"black": 60_000, "white": 60_000})
+        self.assertEqual(controller.match_clock.current_side, "black")
+        self.assertEqual(logs.count("[white] > usinewgame"), 2)
+        self.assertLess(logs.index("[white] > gameover win"), logs.index("[white] > quit"))
+        self.assertTrue(controller.submit_human_move(Move(None, "6f", drop_piece="K")))
+        controller._on_engine_ready(old)
+        controller._on_engine_failure(old, None, "late worker failure")
+        controller._on_engine_idle(old)
+        self.assertFalse(match.submit_ai_move(old_request, Move(None, "6a", drop_piece="K")))
+        self.assertEqual(match.state, GameState.WAIT_AI)
+        self.assertEqual(len(controller.position.get_move_history()), 1)
+
+    def test_undo_during_match_reuses_engine(self):
+        _, controller, logs = self.start_gui_match(None, "normal")
+        match = controller.match_controller
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        thread = controller.white_player._thread
+        self.assertTrue(controller.submit_human_move(Move(None, "6f", drop_piece="K")))
+        self.wait_until(lambda: len(controller.position.get_move_history()) == 2)
+        controller.undo_move()
+        self.assertEqual(controller.position.get_move_history(), [])
+        self.assertIs(controller.white_player._thread, thread)
+        self.assertEqual(logs.count("[white] > usinewgame"), 1)

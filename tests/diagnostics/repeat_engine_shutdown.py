@@ -38,9 +38,10 @@ def run_child(cycles, gui=False, engine=None, delay_ms=25, games=1):
     import PySide6
     import shiboken6
     from contextlib import nullcontext
-    from PySide6.QtCore import QCoreApplication, QTimer, qVersion
+    from PySide6.QtCore import QCoreApplication, QTimer, qInstallMessageHandler, qVersion
     from source.controller import game_controller
-    from source.controller.match_controller import SearchRequest
+
+    qInstallMessageHandler(lambda kind, _, message: trace("qt_message", kind=kind.name, message=message))
 
     if gui:
         from PySide6.QtWidgets import QApplication
@@ -63,41 +64,87 @@ def run_child(cycles, gui=False, engine=None, delay_ms=25, games=1):
         with engine_setup:
             return run_gui(app, QTimer, engine_path, cycles, delay_ms, games)
 
-    player = game_controller.AIPlayer("black", engine_path, debug_log_callback=lambda _: None)
-    count = 0
-    engine_failed = False
-
-    class Match:
-        def is_current_search(self, request):
-            return request.search_id == count + 1
-
-        def get_position_command(self):
-            return "position startpos"
-
-        def submit_ai_move(self, request, move):
-            nonlocal count
-            if not self.is_current_search(request):
-                app.exit(3)
-                return False
-            count += 1
-            trace("gui_move", request)
-            if count < cycles:
-                player.start_turn(SearchRequest(1, count + 1, player.side))
-            return True
-
-        def submit_ai_error(self, request, error):
-            nonlocal engine_failed
-            engine_failed = True
-            trace("gui_engine_error", request, error=error)
-            return True
-
-    player.set_match_controller(Match())
-    player.idle.connect(lambda _: QTimer.singleShot(0, app.quit))
     with engine_setup:
-        player.start_turn(SearchRequest(1, 1, player.side))
-        code = app.exec()
-    trace("complete", completed=count, busy=player.is_busy)
-    return code or (4 if engine_failed else int(count != cycles or player.is_busy))
+        return run_lifecycle(app, QTimer, game_controller.GameController, engine_path, cycles)
+
+
+def run_lifecycle(app, QTimer, GameController, engine_path, cycles):
+    from source.controller.match_controller import GameState
+    from source.core.move import Move
+
+    engine_failed = False
+    completed = 0
+    resumed = 0
+    phase = "new"
+
+    def record_status(status):
+        nonlocal engine_failed
+        if "AIエラー" in status:
+            engine_failed = True
+            trace("gui_engine_error", error=status)
+
+    def record_command(line):
+        if line.startswith(("[white] > gameover ", "[white] > quit", "[white] > usinewgame")):
+            trace("usi", line=line)
+
+    controller = GameController(object(), status_callback=record_status, debug_log_callback=record_command)
+    match = controller.match_controller
+    match.on_move_played = lambda side, move: trace("gui_move", side=side, move=move.to_usi())
+    settings = {
+        "black_player": "Human", "white_player": "AI", "white_engine_path": engine_path,
+        "time_mode": "main_time", "black_main_time_min": 1, "white_main_time_min": 1,
+        "lose_on_time": True,
+    }
+    human_moves = [Move(None, "6f", drop_piece="K"), Move(None, "5f", drop_piece="G")]
+
+    def advance():
+        nonlocal completed, resumed, phase
+        if engine_failed:
+            if not controller.drain_ai_turns():
+                app.exit(4)
+            return
+        if phase == "retire":
+            if controller.white_player.is_busy:
+                return
+            completed += 1
+            if completed == cycles:
+                app.quit()
+                return
+            phase = "new"
+        if phase == "new":
+            controller.new_game_from_settings(settings)
+            if completed % 4 == 0:
+                controller.interrupt_match()
+                phase = "retire"
+            else:
+                phase = "play"
+            return
+        if phase == "resume":
+            if match.state == GameState.WAIT_HUMAN:
+                resumed += 1
+                controller.interrupt_match()
+                phase = "retire"
+            return
+        ply = len(match.position.get_move_history())
+        if ply == 3 and completed % 4 == 1:
+            controller.interrupt_match()
+            phase = "retire"
+        elif match.state == GameState.WAIT_HUMAN:
+            if ply < 4:
+                controller.submit_human_move(human_moves[ply // 2])
+            else:
+                controller.match_clock.turn_started_at -= 61
+                controller.check_timeout()
+                controller.undo_move()
+                phase = "resume"
+
+    timer = QTimer()
+    timer.timeout.connect(advance)
+    timer.start(2)
+    code = app.exec()
+    busy = controller.white_player.is_busy
+    trace("complete", completed=completed, resumed=resumed, busy=busy)
+    return code or int(completed != cycles or busy)
 
 
 def run_gui(app, QTimer, engine_path, plies, delay_ms, games):
@@ -114,6 +161,8 @@ def run_gui(app, QTimer, engine_path, plies, delay_ms, games):
     refresh_callback = match.on_position_changed
     game = 0
     engine_error = False
+    finishing = None
+    successful = False
 
     def record_move(side, move):
         trace("gui_move", match=game, side=side, move=move.to_usi(),
@@ -134,8 +183,9 @@ def run_gui(app, QTimer, engine_path, plies, delay_ms, games):
         trace("gui_refresh_done", match=game, ply=ply)
 
     def new_match():
-        nonlocal game
+        nonlocal game, finishing
         game += 1
+        finishing = None
         trace("gui_game_start", match=game, engine=engine_path)
         controller.new_game_from_settings({
             "black_player": "Human", "white_player": "AI",
@@ -143,14 +193,20 @@ def run_gui(app, QTimer, engine_path, plies, delay_ms, games):
         })
 
     def advance():
+        nonlocal finishing, successful
         position = match.position
         ply = len(position.get_move_history())
-        if match.is_ended() or ply >= plies:
+        if finishing is None and (match.is_ended() or ply >= plies):
+            finishing = (ply, match.is_ended())
+            if not match.is_ended():
+                controller.interrupt_match()
+        if finishing is not None:
             if controller.white_player.is_busy:
                 return
-            trace("gui_game_done", match=game, ply=ply, ended=match.is_ended(),
+            trace("gui_game_done", match=game, ply=finishing[0], ended=finishing[1],
                   engine_error=engine_error)
             if engine_error or game == games:
+                successful = not engine_error
                 timer.stop()
                 window.close()
                 return
@@ -187,15 +243,15 @@ def run_gui(app, QTimer, engine_path, plies, delay_ms, games):
     match.on_move_played = record_move
     match.on_status_changed = record_status
     match.on_position_changed = refresh
+    controller._debug_log_callback = lambda line: trace("usi", line=line)
     timer = QTimer(window)
     timer.timeout.connect(advance)
     window.show()
     new_match()
     timer.start(delay_ms)
     code = app.exec()
-    return code or (4 if engine_error else int(game != games or timer.isActive()
-                                               or (not match.is_ended() and
-                                                   len(match.position.get_move_history()) < plies)))
+    trace("complete", completed=game, busy=controller.white_player.is_busy)
+    return code or (4 if engine_error else int(not successful or controller.white_player.is_busy))
 
 
 def summarize(log, returncode, timed_out):
@@ -217,6 +273,8 @@ def summarize(log, returncode, timed_out):
         "native_crash": native_crash or returncode in (0xC0000005, -1073741819, -11, -6),
         "moves": sum(event["event"] == "gui_move" for event in events),
         "completed_and_idle": None if completion is None else not completion["busy"],
+        "completed": None if completion is None else completion["completed"],
+        "resumed": None if completion is None else completion.get("resumed"),
         "games": [event for event in events if event["event"] == "gui_game_done"],
     }
 

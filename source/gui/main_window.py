@@ -301,6 +301,7 @@ class MainWindow(QMainWindow):
         self.promotion_widget.move(x, y)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self.clock_timer.stop()
         if self.controller.drain_ai_turns():
             event.ignore()
             if self.isEnabled():
@@ -310,6 +311,7 @@ class MainWindow(QMainWindow):
                 self._close_retry.start(50)
             return
         self._close_retry.stop()
+        self.debug_window.close()
         super().closeEvent(event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:

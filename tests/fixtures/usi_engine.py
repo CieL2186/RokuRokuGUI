@@ -11,6 +11,12 @@ mode = sys.argv[1]
 position = ""
 
 
+def wait_for_release():
+    deadline = time.monotonic() + 5
+    while not Path(sys.argv[2]).exists() and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
 def gui_move():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from source.core.position import Position
@@ -36,7 +42,12 @@ for line in sys.stdin:
             print(f"id name test-engine-{os.getpid()}\nusiok", flush=True)
     elif command == "isready":
         if mode != "no_ready":
+            if mode == "gated_ready":
+                wait_for_release()
             print("readyok", flush=True)
+    elif command == "usinewgame" and mode == "idle_exit":
+        wait_for_release()
+        os._exit(7)
     elif command.startswith("position "):
         position = command
     elif command.startswith("go "):
@@ -45,9 +56,7 @@ for line in sys.stdin:
         if mode in ("no_search", "hold", "no_stop"):
             continue
         if mode in ("gated_move", "gated_exit"):
-            deadline = time.monotonic() + 5
-            while not Path(sys.argv[2]).exists() and time.monotonic() < deadline:
-                time.sleep(0.005)
+            wait_for_release()
         if mode in ("crash", "gated_exit"):
             os._exit(7)
         if mode == "invalid":

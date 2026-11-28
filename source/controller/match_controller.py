@@ -10,6 +10,7 @@ from source.controller.match_clock import MatchClock
 
 
 class GameState(Enum):
+    PREPARING = "preparing"
     READY = "ready"
     WAIT_HUMAN = "wait_human"
     WAIT_AI = "wait_ai"
@@ -45,6 +46,7 @@ class MatchController:
         self._match_id = 0
         self._search_id = 0
         self._active_search: SearchRequest | None = None
+        self._clock_history: list[dict[str, int] | None] = []
 
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None
@@ -54,16 +56,30 @@ class MatchController:
         self.black_player.set_match_controller(self)
         self.white_player.set_match_controller(self)
 
-    def new_game(self, position: Position | None = None) -> None:
+    def new_game(self, position: Position | None = None, *, defer_start: bool = False) -> None:
         self._match_id += 1
         self._active_search = None
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
         self.position = position if position is not None else Position()
-        self.state = GameState.READY
+        self._clock_history.clear()
+        self.state = GameState.PREPARING if defer_start else GameState.READY
         self._notify_position()
-        self._set_status("新規対局を開始しました。")
-        self.start_current_turn()
+        if not defer_start:
+            self._set_status("新規対局を開始しました。")
+            self.start_current_turn()
+
+    def complete_preparation(self) -> None:
+        if self.state == GameState.PREPARING:
+            self.state = GameState.READY
+            self.start_current_turn()
+
+    def interrupt(self, message: str) -> None:
+        self._end_game(None, message)
+
+    def engine_failed(self, side: str, message: str) -> None:
+        if not self.is_ended() and not self.check_timeout():
+            self._end_game(None, f"{self._side_label(side)} AIエラー: {message}")
 
     def current_side(self) -> str:
         return self.position.get_side_to_move()
@@ -97,6 +113,7 @@ class MatchController:
             self._search_id += 1
             request = SearchRequest(self._match_id, self._search_id, side)
             self._active_search = request
+            self._set_status(f"{self._side_label(side)} AIの手番です。")
             player.start_turn(request)
 
     def is_current_search(self, request: SearchRequest) -> bool:
@@ -138,7 +155,12 @@ class MatchController:
             return False
 
         self._active_search = None
-        clock_result = self.match_clock.finish_turn(moving_side) if self.match_clock else None
+        clock_snapshot = None
+        clock_result = None
+        if self.match_clock is not None:
+            if self.match_clock.time_mode != "none":
+                clock_snapshot = self.match_clock.remaining_ms.copy()
+            clock_result = self.match_clock.finish_turn(moving_side)
 
         if clock_result is not None and clock_result.timed_out:
             # 合法手判定中に期限を迎えた場合も、着手を確定しない。
@@ -146,6 +168,7 @@ class MatchController:
             self._finish_timeout(moving_side)
             return False
 
+        self._clock_history.append(clock_snapshot)
         if self.on_move_played is not None:
             self.on_move_played(moving_side, move)
 
@@ -168,7 +191,10 @@ class MatchController:
         return self.undo_moves(1) > 0
 
 
-    def undo_moves(self, count: int) -> int:
+    def undo_moves(self, count: int, *, defer_start: bool = False) -> int:
+        if self.state == GameState.PREPARING:
+            return 0
+
         if self.state == GameState.WAIT_AI:
             self._set_status("AI思考中は待ったできません。")
             return 0
@@ -177,12 +203,17 @@ class MatchController:
             return 0
 
         undone_count = 0
+        was_ended = self.is_ended()
 
         for _ in range(count):
             if not self.position.undo_move():
                 break
 
             undone_count += 1
+            if self._clock_history:
+                clock_snapshot = self._clock_history.pop()
+                if was_ended and self.match_clock is not None and clock_snapshot is not None:
+                    self.match_clock.remaining_ms.update(clock_snapshot)
 
         if undone_count <= 0:
             self._set_status("これ以上戻せません。")
@@ -191,7 +222,9 @@ class MatchController:
         self._active_search = None
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
-        self.state = GameState.READY
+        if was_ended:
+            self._match_id += 1
+        self.state = GameState.PREPARING if defer_start else GameState.READY
 
         self._notify_position()
 
@@ -200,7 +233,8 @@ class MatchController:
         else:
             self._set_status(f"{undone_count}手戻しました。")
 
-        self.start_current_turn()
+        if not defer_start:
+            self.start_current_turn()
         return undone_count
 
     def get_position_command(self) -> str:

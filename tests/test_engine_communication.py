@@ -5,6 +5,7 @@ import sys
 import time
 import unittest
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -489,3 +490,74 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(controller.position.get_move_history(), [])
         self.assertIs(controller.white_player._thread, thread)
         self.assertEqual(logs.count("[white] > usinewgame"), 1)
+
+    def test_fischer_two_ply_undo_restores_banks_during_play_and_after_timeout(self):
+        monotonic = Mock(return_value=0.0)
+        clock_time = patch("source.controller.match_clock.time", SimpleNamespace(monotonic=monotonic))
+        clock_time.start()
+        self.addCleanup(clock_time.stop)
+        release = self.release_file()
+        window, controller, logs = self.start_gui_match(
+            None, "gated_ready", release=release, time_mode="increment", lose_on_time=True,
+            white_main_time_min=1, black_increment_ms=500, white_increment_ms=750,
+        )
+        match = controller.match_controller
+        clock = controller.match_clock
+        self.wait_until(lambda: "[white] > isready" in logs)
+        self.assertIsNone(clock.turn_started_at)
+        monotonic.return_value = 10.0
+        release.touch()
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.assertEqual(clock.visible_remaining_ms("black"), 500)
+        old_player = controller.white_player
+        old_thread = old_player._thread
+        match_id = match._match_id
+
+        monotonic.return_value = 10.125
+        first_move = Move(None, "6f", drop_piece="K")
+        self.assertTrue(controller.submit_human_move(first_move))
+        monotonic.return_value = 10.375
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        balances_after_pair = {"black": 375, "white": 60_500}
+        self.assertEqual(clock.remaining_ms, balances_after_pair)
+
+        third_move = Move(None, "5f", drop_piece="G")
+        monotonic.return_value = 10.5
+        self.assertTrue(controller.submit_human_move(third_move))
+        monotonic.return_value = 10.625
+        controller.undo_move()
+        self.assertEqual(clock.turn_started_at, 10.5)
+        self.assertEqual(window.move_list_widget.count(), 3)
+        monotonic.return_value = 10.75
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        monotonic.return_value = 10.875
+        controller.undo_move()
+        self.assertEqual(clock.remaining_ms, balances_after_pair)
+        self.assertEqual(clock.visible_remaining_ms("black"), 875)
+        self.assertEqual(window.move_list_widget.count(), 2)
+        self.assertIs(controller.white_player._thread, old_thread)
+
+        monotonic.return_value = 11.0
+        self.assertTrue(controller.submit_human_move(third_move))
+        monotonic.return_value = 11.25
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        monotonic.return_value = 12.625
+        self.assertTrue(controller.check_timeout())
+        self.assertEqual(clock.visible_remaining_ms("black"), 0)
+        release.unlink()
+        controller.undo_move()
+        self.wait_until(lambda: logs.count("[white] > isready") == 2)
+        self.assertFalse(old_player.is_busy)
+        self.assertGreater(match._match_id, match_id)
+        self.assertEqual(match.state, GameState.PREPARING)
+        self.assertEqual(clock.remaining_ms, balances_after_pair)
+        self.assertEqual(window.move_list_widget.count(), 2)
+        monotonic.return_value = 20.0
+        self.assertIsNone(clock.turn_started_at)
+        self.assertFalse(controller.check_timeout())
+        release.touch()
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.assertEqual(clock.turn_started_at, 20.0)
+        self.assertEqual(clock.visible_remaining_ms("black"), 875)
+        self.assertEqual(logs.count("[white] > usinewgame"), 2)
+        self.assertEqual(logs.count("[white] > go depth 1"), 3)

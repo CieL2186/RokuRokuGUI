@@ -498,9 +498,9 @@ class MatchSettingDialog(QDialog):
         self.increment_common_check.toggled.connect(self._refresh_enabled_state)
 
     def _refresh_enabled_state(self) -> None:
-        main_time = self.time_main_radio.isChecked()
         byoyomi = self.byoyomi_radio.isChecked()
         increment = self.increment_radio.isChecked()
+        main_time = self.time_main_radio.isChecked() or increment
 
         # =========================
         # 持ち時間

@@ -215,8 +215,8 @@ class MainWindow(QMainWindow):
         self.white_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
 
     def _update_clock_label(self) -> None:
-        self.clock_label.setText(self.controller.get_clock_display_text())
         self.controller.check_timeout()
+        self.clock_label.setText(self.controller.get_clock_display_text())
 
     def _on_undo_clicked(self) -> None:
         self.controller.undo_move()

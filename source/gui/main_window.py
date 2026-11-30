@@ -93,12 +93,16 @@ class MainWindow(QMainWindow):
         )
 
         self._connect_signals()
+        self.interrupt_match_action.triggered.connect(self.controller.interrupt_match)
 
     def _setup_menu(self) -> None:
         menu_bar = self.menuBar()
 
         self.match_action = menu_bar.addAction("対局(&G)")
         self.match_action.triggered.connect(self._on_match_clicked)
+
+        self.interrupt_match_action = menu_bar.addAction("対局中断")
+        self.interrupt_match_action.setEnabled(False)
 
         view_menu = menu_bar.addMenu("表示(&V)")
 
@@ -225,6 +229,8 @@ class MainWindow(QMainWindow):
         full_text = f"状態: {text}"
         self.status_label.setText(full_text)
         self.status_label.setToolTip(full_text)
+        controller = getattr(self, "controller", None)
+        self.interrupt_match_action.setEnabled(controller is not None and controller.can_interrupt_match())
 
     def _set_turn(self, text: str) -> None:
         self.turn_label.setText(text)

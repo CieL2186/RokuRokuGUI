@@ -22,6 +22,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from source.engine.search_limits import (
+    DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES,
+    FIXED_WORK_MODES,
+    MAX_SEARCH_RESPONSE_LIMIT_MINUTES,
+    MIN_SEARCH_RESPONSE_LIMIT_MINUTES,
+    MS_PER_MINUTE,
+    SEARCH_MODE_LABELS,
+    SEARCH_VALUE_LIMITS,
+    SearchMode,
+    SearchSettings,
+    validate_search_settings,
+)
+
 
 class MatchSettingDialog(QDialog):
     """将棋所風の対局設定ダイアログ。"""
@@ -41,6 +54,7 @@ class MatchSettingDialog(QDialog):
         self.setLayout(root_layout)
 
         scroll_area = QScrollArea()
+        self._settings_scroll_area = scroll_area
         scroll_area.setWidgetResizable(True)
 
         scroll_content = QWidget()
@@ -59,6 +73,7 @@ class MatchSettingDialog(QDialog):
 
         left_layout.addWidget(self._create_black_group())
         left_layout.addWidget(self._create_white_group())
+        left_layout.addWidget(self._create_search_group())
         left_layout.addWidget(self._create_start_position_group())
         left_layout.addWidget(self._create_kifu_save_group())
         left_layout.addStretch()
@@ -145,6 +160,47 @@ class MatchSettingDialog(QDialog):
         layout.addWidget(self.white_engine_button, 1, 3)
 
         return group
+
+    def _create_search_group(self) -> QGroupBox:
+        self.search_group = QGroupBox("AI探索条件")
+        layout = QGridLayout(self.search_group)
+        self.search_common_check = QCheckBox("先手後手共通")
+        self.search_common_check.setChecked(True)
+        layout.addWidget(self.search_common_check, 0, 0, 1, 5)
+
+        column_labels = ("対象", "探索方式", "深さ", "ノード数", "思考時間（ms）")
+        for column, label in enumerate(column_labels):
+            layout.addWidget(QLabel(label), 1, column)
+
+        self._search_rows: dict[str, tuple[QLabel, QComboBox, dict[SearchMode, QLineEdit]]] = {}
+        for row, (key, label_text) in enumerate((("common", "共通"), ("black", "先手"), ("white", "後手")), start=2):
+            label = QLabel(label_text)
+            mode_combo = QComboBox()
+            for mode, mode_label in SEARCH_MODE_LABELS.items():
+                mode_combo.addItem(mode_label, mode)
+            inputs = {}
+            layout.addWidget(label, row, 0)
+            layout.addWidget(mode_combo, row, 1)
+            for column, (mode, (default, _, _)) in enumerate(SEARCH_VALUE_LIMITS.items(), start=2):
+                field = QLineEdit(str(default))
+                field.setAlignment(Qt.AlignmentFlag.AlignRight)
+                field.setAccessibleName(f"{label_text} {column_labels[column]}")
+                layout.addWidget(field, row, column)
+                inputs[mode] = field
+            self._search_rows[key] = (label, mode_combo, inputs)
+
+        self.search_monitor_label = QLabel("通信監視上限（分・安全対策）")
+        self.search_monitor_edit = QLineEdit(str(DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES))
+        self.search_monitor_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.search_monitor_label.setBuddy(self.search_monitor_edit)
+        self.search_monitor_edit.setToolTip("固定深さ・固定ノード数の応答を待つ上限です。指定する深さやノード数は変わりません。")
+        layout.addWidget(self.search_monitor_label, 5, 0, 1, 3)
+        layout.addWidget(self.search_monitor_edit, 5, 3)
+
+        self.search_error_label = QLabel()
+        self.search_error_label.setWordWrap(True)
+        layout.addWidget(self.search_error_label, 6, 0, 1, 5)
+        return self.search_group
 
     def _create_start_position_group(self) -> QGroupBox:
         group = QGroupBox("開始局面")
@@ -496,8 +552,15 @@ class MatchSettingDialog(QDialog):
         self.time_common_check.toggled.connect(self._refresh_enabled_state)
         self.byoyomi_common_check.toggled.connect(self._refresh_enabled_state)
         self.increment_common_check.toggled.connect(self._refresh_enabled_state)
+        self.search_common_check.toggled.connect(self._refresh_search_state)
+        self.search_monitor_edit.textChanged.connect(self.search_error_label.clear)
+        for _, mode_combo, inputs in self._search_rows.values():
+            mode_combo.currentIndexChanged.connect(self._refresh_search_state)
+            for field in inputs.values():
+                field.textChanged.connect(self.search_error_label.clear)
 
     def _refresh_enabled_state(self) -> None:
+        self._refresh_search_state()
         byoyomi = self.byoyomi_radio.isChecked()
         increment = self.increment_radio.isChecked()
         main_time = self.time_main_radio.isChecked() or increment
@@ -558,6 +621,87 @@ class MatchSettingDialog(QDialog):
         self.white_increment_sec_spin.setEnabled(increment_individual)
         self.white_increment_ms_spin.setEnabled(increment_individual)
 
+    def _active_search_rows(self) -> dict[str, str]:
+        sides = [
+            side for side, button in (("black", self.black_engine_radio), ("white", self.white_engine_radio))
+            if button.isChecked()
+        ]
+        if len(sides) == 2 and self.search_common_check.isChecked():
+            return dict.fromkeys(sides, "common")
+        return {side: side for side in sides}
+
+    def _refresh_search_state(self) -> None:
+        active_rows = self._active_search_rows()
+        common = "common" in active_rows.values()
+        self.search_group.setEnabled(bool(active_rows))
+        self.search_common_check.setEnabled(len(active_rows) == 2)
+        uses_monitor = False
+        for key, (label, mode_combo, inputs) in self._search_rows.items():
+            visible = (key == "common") == common
+            active = key in active_rows.values()
+            label.setVisible(visible)
+            mode_combo.setVisible(visible)
+            mode_combo.setEnabled(active)
+            selected = mode_combo.currentData()
+            for mode, field in inputs.items():
+                field.setVisible(visible)
+                field.setEnabled(active and selected == mode)
+            uses_monitor = uses_monitor or (active and selected in FIXED_WORK_MODES)
+        self.search_monitor_label.setEnabled(uses_monitor)
+        self.search_monitor_edit.setEnabled(uses_monitor)
+        self.search_error_label.clear()
+
+    @staticmethod
+    def _read_search_integer(field: QLineEdit, label: str, minimum: int, maximum: int) -> int:
+        text = field.text().strip()
+        try:
+            value = int(text) if text.isdecimal() else 0
+        except ValueError:
+            value = 0
+        if not minimum <= value <= maximum:
+            raise ValueError(f"{label}は {minimum}〜{maximum} の整数で入力してください。")
+        return value
+
+    def _get_search_settings(self, time_mode: str) -> dict[str, SearchSettings]:
+        active_rows = self._active_search_rows()
+        modes = {key: self._search_rows[key][1].currentData() for key in active_rows.values()}
+        response_limit_ms = None
+        if any(mode in FIXED_WORK_MODES for mode in modes.values()):
+            minutes = self._read_search_integer(
+                self.search_monitor_edit, "通信監視上限（分）",
+                MIN_SEARCH_RESPONSE_LIMIT_MINUTES, MAX_SEARCH_RESPONSE_LIMIT_MINUTES,
+            )
+            response_limit_ms = minutes * MS_PER_MINUTE
+
+        settings_by_row = {}
+        for key, mode in modes.items():
+            label, _, inputs = self._search_rows[key]
+            value = None
+            if mode in SEARCH_VALUE_LIMITS:
+                _, minimum, maximum = SEARCH_VALUE_LIMITS[mode]
+                unit = "（ms）" if mode == SearchMode.MOVETIME else ""
+                value = self._read_search_integer(
+                    inputs[mode], f"{label.text()}の{SEARCH_MODE_LABELS[mode]}{unit}", minimum, maximum,
+                )
+            try:
+                settings_by_row[key] = validate_search_settings(
+                    SearchSettings(mode, value, response_limit_ms if mode in FIXED_WORK_MODES else None),
+                    time_mode,
+                )
+            except ValueError as exc:
+                raise ValueError(f"{label.text()}の探索設定。{exc}") from exc
+
+        return {f"{side}_search_settings": settings_by_row[key] for side, key in active_rows.items()}
+
+    def accept(self) -> None:
+        try:
+            self._get_search_settings(self._time_mode())
+        except ValueError as exc:
+            self.search_error_label.setText(str(exc))
+            self._settings_scroll_area.ensureWidgetVisible(self.search_error_label)
+            return
+        super().accept()
+
     def _select_engine_file(self, combo: QComboBox) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -612,14 +756,7 @@ class MatchSettingDialog(QDialog):
         )
 
     def get_settings(self) -> dict[str, object]:
-        if self.time_main_radio.isChecked():
-            time_mode = "main_time"
-        elif self.byoyomi_radio.isChecked():
-            time_mode = "byoyomi"
-        elif self.increment_radio.isChecked():
-            time_mode = "increment"
-        else:
-            time_mode = "none"
+        time_mode = self._time_mode()
 
         # =========================
         # 持ち時間
@@ -686,6 +823,7 @@ class MatchSettingDialog(QDialog):
             )
 
         return {
+            **self._get_search_settings(time_mode),
             "black_player": "AI" if self.black_engine_radio.isChecked() else "Human",
             "black_name": self.black_name_edit.text().strip(),
             "black_engine_path": self.black_engine_combo.currentText().strip(),

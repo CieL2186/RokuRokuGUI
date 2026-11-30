@@ -1,0 +1,12 @@
+PID-only detector from the 1800-second run reported PID 27636.
+
+
+Id          : 27636
+ProcessName : Code
+StartTime   : 2026/11/30 14:46:57
+Path        : <vscode-installation>/Code.exe
+
+
+
+
+Live processes matching either of the two final engine PIDs (30608, 28976): 0

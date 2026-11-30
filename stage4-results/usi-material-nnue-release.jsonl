@@ -1,0 +1,458 @@
+{"event": "configuration", "time_ns": 4099592253900, "executable": "../RokuRokuShogi_nnue/build/Material/YaneuraOu-Material.exe", "working_directory": "../RokuRokuShogi_nnue/build/Material", "executable_sha256": "3f30c8ae2cb006aa5115c514a962816254e34c0d2042b97c0016f07451501656", "eval_files": []}
+{"event": "trial", "time_ns": 4099592317400, "name": "fresh_white"}
+{"event": "stdin", "time_ns": 4099596216400, "line": "usi"}
+{"event": "stdout", "time_ns": 4099606523900, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4099606572300, "line": ""}
+{"event": "stdout", "time_ns": 4099606617400, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4099606659300, "line": ""}
+{"event": "stdout", "time_ns": 4099606683800, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4099606708500, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4099606746600, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4099606755400, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4099606763200, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4099606771300, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4099606792800, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4099606812700, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4099606835900, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4099606855400, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4099606875200, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4099606894900, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4099606914700, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4099606934300, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4099607004500, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4099607012300, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4099607019500, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4099607026900, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4099607033200, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4099607037900, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4099607045800, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4099607055100, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4099607087700, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4099607120900, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4099607146900, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4099607156600, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4099607164600, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4099607204400, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4099607225200, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4099607247500, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4099607267400, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4099607287000, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4099607306600, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4099607326500, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4099607346500, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4099607366300, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4099607385800, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4099607405400, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4099607425300, "line": "usiok"}
+{"event": "stdin", "time_ns": 4099607450400, "line": "isready"}
+{"event": "stdout", "time_ns": 4099726589000, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4099726671700, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4099726875400, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4099726926400, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4099728239300, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4099826946600, "line": "readyok"}
+{"event": "stdin", "time_ns": 4099827040300, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4099827095500, "line": "position startpos moves K*6f"}
+{"event": "stdin", "time_ns": 4099827113200, "line": "go depth 1"}
+{"event": "stdout", "time_ns": 4099827425700, "line": ""}
+{"event": "stdout", "time_ns": 4099827467100, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end),"}
+{"event": "stdout", "time_ns": 4099827485700, "line": "Error : ASSERT(../RokuRokuShogi_nnue/source/evaluate.h(0 <= fb_i && fb_i < (int)fe_hand_end),"}
+{"event": "stdout", "time_ns": 4099827500200, "line": "Error : ASSERT("}
+{"event": "stdout", "time_ns": 4099827513000, "line": "Error : ASSERT(319): ../RokuRokuShogi_nnue/source/evaluate.h0 <= fb_i && fb_i < (int)fe_hand_end), (319): ../RokuRokuShogi_nnue/source/evaluate.hset_piece_on_hand0 <= fb_i && fb_i < (int)fe_hand_endset_piece_on_hand),"}
+{"event": "stdout", "time_ns": 4099827537700, "line": ""}
+{"event": "stdout", "time_ns": 4099827550200, "line": "../RokuRokuShogi_nnue/source/evaluate.h(319): set_piece_on_hand("}
+{"event": "stdout", "time_ns": 4099827562400, "line": "319): set_piece_on_hand"}
+{"event": "failure", "time_ns": 4100901273800, "error": "EOFError", "message": "bestmove"}
+{"event": "stdin", "time_ns": 4100901318700, "line": "quit"}
+{"event": "exit", "time_ns": 4100904811300, "code": 3221225477, "exit_hex": "c0000005", "killed": false}
+{"event": "trial", "time_ns": 4100904859200, "name": "fresh_black"}
+{"event": "stdin", "time_ns": 4100907158500, "line": "usi"}
+{"event": "stdout", "time_ns": 4100917753400, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4100917805400, "line": ""}
+{"event": "stdout", "time_ns": 4100917816700, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4100917860100, "line": ""}
+{"event": "stdout", "time_ns": 4100917894900, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4100917916900, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4100917956600, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4100917967200, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4100917974900, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4100917982200, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4100917989400, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4100917996700, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4100918004000, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4100918011200, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4100918018600, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4100918025700, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4100918032900, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4100918040000, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4100918047100, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4100918054200, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4100918061300, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4100918068500, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4100918075600, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4100918082700, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4100918089700, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4100918097000, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4100918105300, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4100918112800, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4100918120000, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4100918127200, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4100918136600, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4100918143700, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4100918150800, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4100918184200, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4100918210000, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4100918229300, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4100918249000, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4100918258000, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4100918276700, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4100918296200, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4100918315100, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4100918334800, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4100918343700, "line": "usiok"}
+{"event": "stdin", "time_ns": 4100918360600, "line": "isready"}
+{"event": "stdout", "time_ns": 4101042885700, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4101042945600, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4101043172300, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4101043219500, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4101044698800, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4101140378000, "line": "readyok"}
+{"event": "stdin", "time_ns": 4101140590000, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4101140726900, "line": "position startpos"}
+{"event": "stdin", "time_ns": 4101140826800, "line": "go depth 1"}
+{"event": "stdout", "time_ns": 4101141634800, "line": ""}
+{"event": "stdout", "time_ns": 4101141731800, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end), ../RokuRokuShogi_nnue/source/evaluate.h(319):"}
+{"event": "stdout", "time_ns": 4101141773100, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end), ../RokuRokuShogi_nnue/source/evaluate.h"}
+{"event": "stdout", "time_ns": 4101141805400, "line": "Error : ASSERT((319): set_piece_on_handset_piece_on_hand"}
+{"event": "stdout", "time_ns": 4101141944900, "line": ""}
+{"event": "stdout", "time_ns": 4101142029200, "line": "0 <= fb_i && fb_i < (int)fe_hand_end), ../RokuRokuShogi_nnue/source/evaluate.h(319): set_piece_on_hand"}
+{"event": "stdout", "time_ns": 4101142070100, "line": ""}
+{"event": "stdout", "time_ns": 4101142095800, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end), ../RokuRokuShogi_nnue/source/evaluate.h(319): set_piece_on_hand"}
+{"event": "failure", "time_ns": 4102245185000, "error": "EOFError", "message": "bestmove"}
+{"event": "stdin", "time_ns": 4102245233000, "line": "quit"}
+{"event": "exit", "time_ns": 4102248507100, "code": 3221225477, "exit_hex": "c0000005", "killed": false}
+{"event": "trial", "time_ns": 4102248557300, "name": "fresh_white_repeat"}
+{"event": "stdin", "time_ns": 4102251161300, "line": "usi"}
+{"event": "stdout", "time_ns": 4102262279600, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4102262349900, "line": ""}
+{"event": "stdout", "time_ns": 4102262397900, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4102262445100, "line": ""}
+{"event": "stdout", "time_ns": 4102262491900, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4102262526800, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4102262595000, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4102262606100, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4102262614500, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4102262624500, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4102262648600, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4102262774000, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4102262805600, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4102262815100, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4102262823000, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4102262830500, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4102262838400, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4102262846100, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4102262853700, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4102262861000, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4102262868300, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4102262875600, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4102262883000, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4102262890400, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4102262897800, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4102262905300, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4102262913700, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4102262941400, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4102262966600, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4102262975900, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4102262983600, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4102262991000, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4102262998400, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4102263021400, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4102263029600, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4102263036600, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4102263043900, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4102263051000, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4102263058300, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4102263065700, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4102263073000, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4102263080200, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4102263087500, "line": "usiok"}
+{"event": "stdin", "time_ns": 4102263110000, "line": "isready"}
+{"event": "stdout", "time_ns": 4102379877500, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4102379950300, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4102380170300, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4102380219100, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4102381452900, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4102476385100, "line": "readyok"}
+{"event": "stdin", "time_ns": 4102476456300, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4102476489800, "line": "position startpos moves K*6f"}
+{"event": "stdin", "time_ns": 4102476500300, "line": "go depth 1"}
+{"event": "stdout", "time_ns": 4102476704900, "line": ""}
+{"event": "stdout", "time_ns": 4102476732100, "line": "Error : ASSERT("}
+{"event": "stdout", "time_ns": 4102476743100, "line": "Error : ASSERT("}
+{"event": "stdout", "time_ns": 4102476751900, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end0 <= fb_i && fb_i < (int)fe_hand_end), ../RokuRokuShogi_nnue/source/evaluate.h(319): 0 <= fb_i && fb_i < (int)fe_hand_end), ),"}
+{"event": "stdout", "time_ns": 4102476762200, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end), ../RokuRokuShogi_nnue/source/evaluate.h../RokuRokuShogi_nnue/source/evaluate.hset_piece_on_hand../RokuRokuShogi_nnue/source/evaluate.h((319): ("}
+{"event": "stdout", "time_ns": 4102476777400, "line": "set_piece_on_hand319): 319set_piece_on_hand"}
+{"event": "stdout", "time_ns": 4102476785200, "line": "): set_piece_on_hand"}
+{"event": "stdout", "time_ns": 4102476792700, "line": ""}
+{"event": "failure", "time_ns": 4103595170100, "error": "EOFError", "message": "bestmove"}
+{"event": "stdin", "time_ns": 4103595230200, "line": "quit"}
+{"event": "exit", "time_ns": 4103598683700, "code": 3221225477, "exit_hex": "c0000005", "killed": false}
+{"event": "trial", "time_ns": 4103598723800, "name": "kings_placed"}
+{"event": "stdin", "time_ns": 4103600800000, "line": "usi"}
+{"event": "stdout", "time_ns": 4103611110000, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4103611152200, "line": ""}
+{"event": "stdout", "time_ns": 4103611163900, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4103611173100, "line": ""}
+{"event": "stdout", "time_ns": 4103611181200, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4103611189400, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4103611238700, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4103611261800, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4103611271200, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4103611279100, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4103611286500, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4103611293900, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4103611301300, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4103611308500, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4103611316000, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4103611323000, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4103611330200, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4103611337400, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4103611369400, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4103611391700, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4103611412300, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4103611432900, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4103611452700, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4103611472500, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4103611492100, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4103611502100, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4103611511100, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4103611518500, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4103611525800, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4103611533200, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4103611540400, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4103611547600, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4103611554800, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4103611562600, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4103611569700, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4103611577000, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4103611584100, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4103611591200, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4103611598300, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4103611605600, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4103611612700, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4103611619800, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4103611626900, "line": "usiok"}
+{"event": "stdin", "time_ns": 4103611654800, "line": "isready"}
+{"event": "stdout", "time_ns": 4103735548900, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4103735636400, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4103735815200, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4103735863500, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4103737071400, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4103834246700, "line": "readyok"}
+{"event": "stdin", "time_ns": 4103834358100, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4103834413100, "line": "position startpos moves K*6f K*6a"}
+{"event": "stdin", "time_ns": 4103834444200, "line": "go depth 1"}
+{"event": "stdout", "time_ns": 4103834752100, "line": "info depth 1 seldepth 1 score cp -34 nodes 147 nps 147000 time 1 pv L*1f"}
+{"event": "stdout", "time_ns": 4103834876800, "line": "info depth 1 seldepth 1 score cp -34 nodes 156 nps 156000 time 1 pv L*1f"}
+{"event": "stdout", "time_ns": 4103834913900, "line": "bestmove L*1f"}
+{"event": "stdin", "time_ns": 4103834961800, "line": "quit"}
+{"event": "exit", "time_ns": 4103838200400, "code": 0, "exit_hex": "00000000", "killed": false}
+{"event": "trial", "time_ns": 4103838396700, "name": "fresh_battle"}
+{"event": "stdin", "time_ns": 4103840422900, "line": "usi"}
+{"event": "stdout", "time_ns": 4103851745000, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4103851797400, "line": ""}
+{"event": "stdout", "time_ns": 4103851834900, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4103851844800, "line": ""}
+{"event": "stdout", "time_ns": 4103851852700, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4103851860600, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4103851899000, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4103851926000, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4103851936200, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4103851944100, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4103851951700, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4103851959000, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4103851966400, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4103851973500, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4103851980800, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4103851988000, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4103851995100, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4103852002300, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4103852009300, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4103852016400, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4103852023400, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4103852030700, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4103852037800, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4103852045200, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4103852052400, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4103852059600, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4103852067900, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4103852075000, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4103852082000, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4103852089100, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4103852139600, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4103852159900, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4103852182100, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4103852202100, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4103852222000, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4103852241200, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4103852260900, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4103852280300, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4103852299500, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4103852308400, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4103852315500, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4103852323000, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4103852330200, "line": "usiok"}
+{"event": "stdin", "time_ns": 4103852349300, "line": "isready"}
+{"event": "stdout", "time_ns": 4103969925200, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4103970008300, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4103970227600, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4103970280500, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4103971586000, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4104068425200, "line": "readyok"}
+{"event": "stdin", "time_ns": 4104068495100, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4104068520300, "line": "position startpos moves K*6f K*6a G*5f G*5a S*4f S*4a N*3f N*3a L*2f L*2a R*1f R*1a"}
+{"event": "stdin", "time_ns": 4104068535000, "line": "go depth 1"}
+{"event": "stdout", "time_ns": 4104068812200, "line": "info depth 1 seldepth 1 score cp 0 nodes 35 nps 35000 time 1 pv 1e1d"}
+{"event": "stdout", "time_ns": 4104068861800, "line": "info depth 1 seldepth 1 score cp 0 nodes 41 nps 41000 time 1 pv 1e1d"}
+{"event": "stdout", "time_ns": 4104068878600, "line": "bestmove 1e1d"}
+{"event": "stdin", "time_ns": 4104068909000, "line": "quit"}
+{"event": "exit", "time_ns": 4104071870700, "code": 0, "exit_hex": "00000000", "killed": false}
+{"event": "trial", "time_ns": 4104071991300, "name": "inspect_startpos"}
+{"event": "stdin", "time_ns": 4104074149900, "line": "usi"}
+{"event": "stdout", "time_ns": 4104085234200, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4104085294300, "line": ""}
+{"event": "stdout", "time_ns": 4104085308500, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4104085320300, "line": ""}
+{"event": "stdout", "time_ns": 4104085331100, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4104085340900, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4104085391600, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4104085406100, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4104085417200, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4104085427300, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4104085437500, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4104085467100, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4104085492100, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4104085503200, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4104085513000, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4104085522800, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4104085532600, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4104085542400, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4104085552300, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4104085562100, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4104085571800, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4104085582200, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4104085592700, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4104085602200, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4104085612400, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4104085623300, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4104085634900, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4104085646400, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4104085656600, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4104085666700, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4104085676800, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4104085687500, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4104085698500, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4104085709100, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4104085719200, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4104085729100, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4104085738900, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4104085749300, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4104085759500, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4104085769300, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4104085779200, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4104085789400, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4104085799400, "line": "usiok"}
+{"event": "stdin", "time_ns": 4104085856700, "line": "isready"}
+{"event": "stdout", "time_ns": 4104202607500, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4104202673400, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4104202909200, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4104202966800, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4104204163500, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4104301493800, "line": "readyok"}
+{"event": "stdin", "time_ns": 4104301594800, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4104301653300, "line": "position startpos"}
+{"event": "stdin", "time_ns": 4104301674600, "line": "d"}
+{"event": "stdin", "time_ns": 4104301690000, "line": "isready"}
+{"event": "stdout", "time_ns": 4104301732500, "line": " \u53e3 \u53e3 \u53e3 \u53e3 \u53e3 \u53e3"}
+{"event": "stdout", "time_ns": 4104301765800, "line": "^\u6b69^\u6b69^\u6b69^\u6b69^\u6b69^\u6b69"}
+{"event": "stdout", "time_ns": 4104301778300, "line": " \u53e3 \u53e3 \u53e3 \u53e3 \u53e3 \u53e3"}
+{"event": "stdout", "time_ns": 4104301789100, "line": " \u53e3 \u53e3 \u53e3 \u53e3 \u53e3 \u53e3"}
+{"event": "stdout", "time_ns": 4104301799300, "line": " \u6b69 \u6b69 \u6b69 \u6b69 \u6b69 \u6b69"}
+{"event": "stdout", "time_ns": 4104301809300, "line": " \u53e3 \u53e3 \u53e3 \u53e3 \u53e3 \u53e3"}
+{"event": "stdout", "time_ns": 4104301819200, "line": "\u5148\u624b \u624b\u99d2 :  \u9999 \u6842 \u9280 \u89d2 \u98db \u91d1 \u7389 , \u5f8c\u624b \u624b\u99d2 :  \u9999 \u6842 \u9280 \u89d2 \u98db \u91d1 \u7389"}
+{"event": "stdout", "time_ns": 4104301831000, "line": "\u624b\u756a = \u5148\u624b"}
+{"event": "stdout", "time_ns": 4104301844400, "line": "sfen 6/pppppp/6/6/PPPPPP/6 b RBGSNLKrbgsnlk 1"}
+{"event": "stdout", "time_ns": 4104301854800, "line": ""}
+{"event": "stdout", "time_ns": 4104422186600, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4104422517200, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4104422580400, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4104423442900, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4104518297000, "line": "readyok"}
+{"event": "stdin", "time_ns": 4104518400400, "line": "quit"}
+{"event": "exit", "time_ns": 4104522142200, "code": 0, "exit_hex": "00000000", "killed": false}
+{"event": "trial", "time_ns": 4104522186800, "name": "reused_process"}
+{"event": "stdin", "time_ns": 4104524619600, "line": "usi"}
+{"event": "stdout", "time_ns": 4104535202900, "line": "id name YaneuraOu  6.00 64AVX2BMI2"}
+{"event": "stdout", "time_ns": 4104535249800, "line": ""}
+{"event": "stdout", "time_ns": 4104535265200, "line": "Compiled by MSVC (version 194435223.0) on Microsoft Windows 64-bit(undefined macro)"}
+{"event": "stdout", "time_ns": 4104535274200, "line": ""}
+{"event": "stdout", "time_ns": 4104535281900, "line": "id author by yaneurao"}
+{"event": "stdout", "time_ns": 4104535319000, "line": "option name Threads type spin default 4 min 1 max 512"}
+{"event": "stdout", "time_ns": 4104535350900, "line": "option name USI_Hash type spin default 16 min 1 max 33554432"}
+{"event": "stdout", "time_ns": 4104535360500, "line": "option name USI_Ponder type check default false"}
+{"event": "stdout", "time_ns": 4104535368100, "line": "option name MultiPV type spin default 1 min 1 max 800"}
+{"event": "stdout", "time_ns": 4104535375300, "line": "option name NetworkDelay type spin default 120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4104535382700, "line": "option name NetworkDelay2 type spin default 1120 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4104535388900, "line": "option name MinimumThinkingTime type spin default 2000 min 1000 max 100000"}
+{"event": "stdout", "time_ns": 4104535393400, "line": "option name SlowMover type spin default 100 min 1 max 1000"}
+{"event": "stdout", "time_ns": 4104535397900, "line": "option name MaxMovesToDraw type spin default 0 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4104535442000, "line": "option name DepthLimit type spin default 0 min 0 max 2147483647"}
+{"event": "stdout", "time_ns": 4104535475400, "line": "option name NodesLimit type spin default 0 min 0 max 9223372036854775807"}
+{"event": "stdout", "time_ns": 4104535501800, "line": "option name EvalDir type string default eval"}
+{"event": "stdout", "time_ns": 4104535524700, "line": "option name WriteDebugLog type check default false"}
+{"event": "stdout", "time_ns": 4104535546100, "line": "option name GenerateAllLegalMoves type check default false"}
+{"event": "stdout", "time_ns": 4104535569100, "line": "option name ThreadIdOffset type spin default 0 min 0 max 27"}
+{"event": "stdout", "time_ns": 4104535589300, "line": "option name LargePageEnable type check default true"}
+{"event": "stdout", "time_ns": 4104535609700, "line": "option name USI_OwnBook type check default true"}
+{"event": "stdout", "time_ns": 4104535618400, "line": "option name NarrowBook type check default false"}
+{"event": "stdout", "time_ns": 4104535625800, "line": "option name BookMoves type spin default 16 min 0 max 10000"}
+{"event": "stdout", "time_ns": 4104535633100, "line": "option name BookIgnoreRate type spin default 0 min 0 max 100"}
+{"event": "stdout", "time_ns": 4104535640500, "line": "option name BookFile type combo default standard_book.db var no_book var standard_book.db var yaneura_book1.db var yaneura_book2.db var yaneura_book3.db var yaneura_book4.db var user_book1.db var user_book2.db var user_book3.db var book.bin"}
+{"event": "stdout", "time_ns": 4104535648800, "line": "option name BookDir type string default book"}
+{"event": "stdout", "time_ns": 4104535655900, "line": "option name BookEvalDiff type spin default 30 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4104535663100, "line": "option name BookEvalBlackLimit type spin default 0 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4104535670400, "line": "option name BookEvalWhiteLimit type spin default -140 min -99999 max 99999"}
+{"event": "stdout", "time_ns": 4104535677500, "line": "option name BookDepthLimit type spin default 16 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4104535684600, "line": "option name BookOnTheFly type check default false"}
+{"event": "stdout", "time_ns": 4104535691800, "line": "option name ConsiderBookMoveCount type check default false"}
+{"event": "stdout", "time_ns": 4104535699500, "line": "option name BookPvMoves type spin default 8 min 1 max 246"}
+{"event": "stdout", "time_ns": 4104535706600, "line": "option name IgnoreBookPly type check default false"}
+{"event": "stdout", "time_ns": 4104535713600, "line": "option name SkillLevel type spin default 20 min 0 max 20"}
+{"event": "stdout", "time_ns": 4104535720700, "line": "option name Contempt type spin default 2 min -30000 max 30000"}
+{"event": "stdout", "time_ns": 4104535727900, "line": "option name ContemptFromBlack type check default false"}
+{"event": "stdout", "time_ns": 4104535735000, "line": "option name PvInterval type spin default 300 min 0 max 100000"}
+{"event": "stdout", "time_ns": 4104535742100, "line": "option name ResignValue type spin default 99999 min 0 max 99999"}
+{"event": "stdout", "time_ns": 4104535749200, "line": "option name ConsiderationMode type check default false"}
+{"event": "stdout", "time_ns": 4104535756200, "line": "option name OutputFailLHPV type check default true"}
+{"event": "stdout", "time_ns": 4104535763300, "line": "usiok"}
+{"event": "stdin", "time_ns": 4104535793900, "line": "isready"}
+{"event": "stdout", "time_ns": 4104654063200, "line": "info string Hash table allocation: Windows Large Pages not used."}
+{"event": "stdout", "time_ns": 4104654147400, "line": "info string read book file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4104654422700, "line": "info string Error! : can't read file : book/standard_book.db"}
+{"event": "stdout", "time_ns": 4104654498700, "line": "info string USI_Hash Clear begin , Hash size =  16[MB]"}
+{"event": "stdout", "time_ns": 4104655929700, "line": "info string USI_Hash Clear done."}
+{"event": "stdout", "time_ns": 4104752226100, "line": "readyok"}
+{"event": "stdin", "time_ns": 4104752338800, "line": "usinewgame"}
+{"event": "stdin", "time_ns": 4104752437900, "line": "position startpos"}
+{"event": "stdin", "time_ns": 4104752460800, "line": "go depth 1"}
+{"event": "stdout", "time_ns": 4104752861400, "line": ""}
+{"event": "stdout", "time_ns": 4104752918800, "line": "Error : ASSERT("}
+{"event": "stdout", "time_ns": 4104752942500, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end"}
+{"event": "stdout", "time_ns": 4104752961200, "line": "Error : ASSERT(0 <= fb_i && fb_i < (int)fe_hand_end0 <= fb_i && fb_i < (int)fe_hand_end), ), ../RokuRokuShogi_nnue/source/evaluate.h("}
+{"event": "stdout", "time_ns": 4104752980000, "line": "Error : ASSERT(), ../RokuRokuShogi_nnue/source/evaluate.h319): ../RokuRokuShogi_nnue/source/evaluate.hset_piece_on_hand(319): 0 <= fb_i && fb_i < (int)fe_hand_end"}
+{"event": "stdout", "time_ns": 4104753047600, "line": "), set_piece_on_hand(../RokuRokuShogi_nnue/source/evaluate.h(319): set_piece_on_hand"}
+{"event": "stdout", "time_ns": 4104753075900, "line": ""}
+{"event": "stdout", "time_ns": 4104753095600, "line": "319): set_piece_on_hand"}
+{"event": "failure", "time_ns": 4105813018700, "error": "EOFError", "message": "bestmove"}
+{"event": "stdin", "time_ns": 4105813064600, "line": "quit"}
+{"event": "exit", "time_ns": 4105816341000, "code": 3221225477, "exit_hex": "c0000005", "killed": false}

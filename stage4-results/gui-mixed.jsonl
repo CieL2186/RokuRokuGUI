@@ -1,0 +1,594 @@
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84041728, "private_bytes": 56619008, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82128896, "private_bytes": 985485312}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84230144, "private_bytes": 56619008, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67039232, "private_bytes": 61386752}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84254720, "private_bytes": 56627200, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82657280, "private_bytes": 986050560}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84262912, "private_bytes": 56631296, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67035136, "private_bytes": 61349888}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84267008, "private_bytes": 56631296, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82640896, "private_bytes": 986025984}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84271104, "private_bytes": 56635392, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67022848, "private_bytes": 61353984}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84275200, "private_bytes": 56635392, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82128896, "private_bytes": 985468928}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84332544, "private_bytes": 56721408, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67022848, "private_bytes": 61353984}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84344832, "private_bytes": 56729600, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81952768, "private_bytes": 985280512}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84344832, "private_bytes": 56729600, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67018752, "private_bytes": 61333504}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84353024, "private_bytes": 56729600, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82083840, "private_bytes": 985432064}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84353024, "private_bytes": 56729600, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67076096, "private_bytes": 61321216}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84410368, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82407424, "private_bytes": 985817088}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84447232, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67104768, "private_bytes": 61349888}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84451328, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81952768, "private_bytes": 985296896}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84455424, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67129344, "private_bytes": 61366272}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84463616, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81960960, "private_bytes": 985317376}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84463616, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67166208, "private_bytes": 61378560}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84475904, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82128896, "private_bytes": 985501696}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84480000, "private_bytes": 56860672, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67260416, "private_bytes": 61526016}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84492288, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81862656, "private_bytes": 985239552}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84492288, "private_bytes": 56864768, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67186688, "private_bytes": 61431808}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84701184, "private_bytes": 57106432, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81956864, "private_bytes": 985321472}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84705280, "private_bytes": 57106432, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67174400, "private_bytes": 61431808}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84803584, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81965056, "private_bytes": 985329664}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84803584, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67145728, "private_bytes": 61386752}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84811776, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81985536, "private_bytes": 985325568}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84844544, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67162112, "private_bytes": 61423616}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84856832, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82419712, "private_bytes": 985817088}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84881408, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67125248, "private_bytes": 61366272}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84885504, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82059264, "private_bytes": 985407488}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84885504, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67137536, "private_bytes": 61394944}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84897792, "private_bytes": 57192448, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82460672, "private_bytes": 985853952}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84901888, "private_bytes": 57196544, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67198976, "private_bytes": 61456384}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84930560, "private_bytes": 57229312, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82038784, "private_bytes": 985411584}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84934656, "private_bytes": 57229312, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67149824, "private_bytes": 61415424}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84942848, "private_bytes": 57229312, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82300928, "private_bytes": 985694208}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84946944, "private_bytes": 57229312, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67219456, "private_bytes": 61452288}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 84951040, "private_bytes": 57229312, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82350080, "private_bytes": 985731072}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 85139456, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67153920, "private_bytes": 61448192}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 85147648, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82518016, "private_bytes": 985899008}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 85151744, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67198976, "private_bytes": 61480960}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 85159936, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82042880, "private_bytes": 985378816}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 85159936, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67198976, "private_bytes": 61480960}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 85168128, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82259968, "private_bytes": 985628672}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 85188608, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67186688, "private_bytes": 61464576}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 85188608, "private_bytes": 57438208, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 82288640, "private_bytes": 985657344}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 85200896, "private_bytes": 57446400, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 67190784, "private_bytes": 61480960}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "before_close", "side": null, "processes": 1, "gui": {"rss_bytes": 85221376, "private_bytes": 57466880, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 45596672, "private_bytes": 39817216}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 1, "gui": {"rss_bytes": 85258240, "private_bytes": 57458688, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 81899520, "private_bytes": 985239552}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "aa", "kind": "closed", "side": null, "processes": 0, "gui": {"rss_bytes": 85204992, "private_bytes": 57368576, "created_100ns": 134404905556823349}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove N*1f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove K*1a ponder L*2f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove K*2f ponder N*2a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove N*2a ponder L*3f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove R*3f ponder L*3a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove L*3a ponder L*4f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove S*4f ponder S*4a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove S*4a ponder L*5f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove L*5f ponder G*5a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove G*5a ponder G*6f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove G*6f ponder B*6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove B*6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 3e3d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 1b1c ponder 2e2d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 2f3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 2b2c ponder 2e2d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 3e4d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 3b3c ponder 3d3c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 4d3e ponder 3c3d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 3c3d ponder 3e2f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 3e4d ponder 3d3e+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 3d3e+ ponder 4f3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 4f3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 3a3e+ ponder 4d3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 4d3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 4b4c ponder 2e2d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove P*3d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 5b5c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove L*4f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 6b6c ponder 2e2d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 5e5d ponder 5c5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 5c5d ponder 5f5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 5f5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 5a4b"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove P*5b"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 4a5b ponder 5d5b+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 6f5f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 5b4a ponder 2e2d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 5d5a+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove P*5e ponder 5a6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 5f6f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 5e5f+ ponder 5a6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 6f5f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+ 6f5f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove P*5e ponder 5a6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+ 6f5f P*5e"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove P*5d ponder 5e5f+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+ 6f5f P*5e P*5d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove 5e5f+ ponder 5a6a"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+ 6f5f P*5e P*5d 5e5f+"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 3f2f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+ 6f5f P*5e P*5d 5e5f+ 3f2f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "< bestmove S*4d ponder 4e4d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a L*5f G*5a G*6f B*6a 3e3d 1b1c 2f3e 2b2c 3e4d 3b3c 4d3e 3c3d 3e4d 3d3e+ 4f3e 3a3e+ 4d3e 4b4c P*3d 5b5c L*4f 6b6c 5e5d 5c5d 5f5d 5a4b P*5b 4a5b 6f5f 5b4a 5d5a+ P*5e 5f6f 5e5f+ 6f5f P*5e P*5d 5e5f+ 3f2f S*4d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "< bestmove 4e4d ponder 5f4f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "complete", "revision": "7e3b76e", "scenario": "aa", "plies": 48, "moves_done": 48, "placed": 0, "promoted": 0, "drops": 0, "captures": 0, "no_promote": false, "promote_choice": false, "live_undo": false, "invalid_rejection": false, "pids": {"black": [31676, 33632, 25184, 15764, 31404, 29564, 31828, 33344, 34196, 31976, 32832, 28304, 28324, 32984, 8340, 32640, 34656, 34608, 30996, 31784, 30608, 29000, 32828, 30668, 32352], "white": [33572, 15888, 9716, 12000, 28264, 8204, 24692, 28604, 28944, 32048, 32896, 27348, 32284, 33528, 32352, 28832, 33964, 32208, 32056, 9108, 30692, 6648, 32020, 30004]}, "survivors": [], "results": [], "timer_still_active": false, "failures": [], "qt_ai_threads": {"black": 25, "white": 24}, "first_clock_ready_seats": [], "terminal": null, "debug_visible_after_close": false}
+{"event": "child_exit", "revision": "7e3b76e", "scenario": "aa", "returncode": 0}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86024192, "private_bytes": 58204160, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 148848640, "private_bytes": 1046790144}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86171648, "private_bytes": 58286080, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149385216, "private_bytes": 1047109632}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86188032, "private_bytes": 58294272, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149573632, "private_bytes": 1047289856}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86188032, "private_bytes": 58294272, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149598208, "private_bytes": 1047310336}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86212608, "private_bytes": 58335232, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149602304, "private_bytes": 1047314432}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86220800, "private_bytes": 58343424, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149647360, "private_bytes": 1047339008}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149651456, "private_bytes": 1047343104}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149651456, "private_bytes": 1047343104}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149659648, "private_bytes": 1047351296}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149688320, "private_bytes": 1047367680}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149749760, "private_bytes": 1047429120}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149876736, "private_bytes": 1047465984}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86224896, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149880832, "private_bytes": 1047470080}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86233088, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149901312, "private_bytes": 1047490560}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86233088, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149901312, "private_bytes": 1047490560}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86233088, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 149975040, "private_bytes": 1047564288}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86233088, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150007808, "private_bytes": 1047601152}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86233088, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150036480, "private_bytes": 1047613440}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86237184, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150036480, "private_bytes": 1047613440}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86237184, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150040576, "private_bytes": 1047617536}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86237184, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150040576, "private_bytes": 1047617536}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86237184, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150048768, "private_bytes": 1047625728}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86241280, "private_bytes": 58347520, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150052864, "private_bytes": 1047625728}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86417408, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150065152, "private_bytes": 1047638016}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86417408, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150065152, "private_bytes": 1047638016}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86417408, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150081536, "private_bytes": 1047658496}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86421504, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150114304, "private_bytes": 1047695360}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86425600, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150151168, "private_bytes": 1047728128}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86429696, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150151168, "private_bytes": 1047728128}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86429696, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86450176, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86454272, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86454272, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86458368, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86458368, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86458368, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150167552, "private_bytes": 1047744512}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86462464, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150200320, "private_bytes": 1047781376}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86466560, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150200320, "private_bytes": 1047781376}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86466560, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150200320, "private_bytes": 1047781376}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86466560, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150208512, "private_bytes": 1047781376}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86466560, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150208512, "private_bytes": 1047781376}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86478848, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150212608, "private_bytes": 1047785472}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86478848, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150212608, "private_bytes": 1047785472}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86478848, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150228992, "private_bytes": 1047797760}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "black", "processes": 2, "gui": {"rss_bytes": 86482944, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150228992, "private_bytes": 1047797760}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "bestmove", "side": "white", "processes": 2, "gui": {"rss_bytes": 86487040, "private_bytes": 58519552, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 150228992, "private_bytes": 1047797760}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "before_close", "side": null, "processes": 2, "gui": {"rss_bytes": 86487040, "private_bytes": 58503168, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 55021568, "private_bytes": 952283136}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "aa", "kind": "closed", "side": null, "processes": 0, "gui": {"rss_bytes": 86470656, "private_bytes": 58368000, "created_100ns": 134404905717484981}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> usi"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> isready"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> usinewgame"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove N*1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove K*1a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove K*2f ponder N*2a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove N*2a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove R*3f ponder L*3a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove L*3a ponder L*4f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove S*4f ponder S*4a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove S*4a ponder L*5f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove G*5f ponder G*5a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove G*5a ponder L*6f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove L*6f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove B*6a ponder 1e1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 3e3d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1b1c ponder 1e1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 2f3e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1a1b ponder 1e1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 3e4d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1b2c ponder 1e1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 5e5d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1c1d ponder 1e1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 5d5c ponder 1d1e+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1d1e+ ponder 5c5b+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 4f3e ponder 5b5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1e1f ponder 3f1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 3f1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove P*1c ponder 5c5b+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 4d5d ponder 5b5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1c1d ponder 5c5b+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 6e6d ponder 5b5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 5b5c ponder 5d5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 5d4d ponder 4b4c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 2a1c ponder 2e2d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 2e2d ponder 2c1b"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 2c1b ponder 4d5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove P*5b"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1d1e+ ponder 1f1e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 3e4f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 1e1f ponder 5b5a+"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 4d5c ponder R*4c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 4a5b ponder 5c5d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c 4a5b"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 5c4d ponder 5b4c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c 4a5b 5c4d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove 5b4c ponder 4d3e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c 4a5b 5c4d 5b4c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 4d5e ponder P*5d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c 4a5b 5c4d 5b4c 4d5e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove P*5d ponder 5e6e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c 4a5b 5c4d 5b4c 4d5e P*5d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "< bestmove 5e6e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> position startpos moves N*1f K*1a K*2f N*2a R*3f L*3a S*4f S*4a G*5f G*5a L*6f B*6a 3e3d 1b1c 2f3e 1a1b 3e4d 1b2c 5e5d 1c1d 5d5c 1d1e+ 4f3e 1e1f 3f1f P*1c 4d5d 1c1d 6e6d 5b5c 5d4d 2a1c 2e2d 2c1b P*5b 1d1e+ 3e4f 1e1f 4d5c 4a5b 5c4d 5b4c 4d5e P*5d 5e6e"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "< bestmove N*5c"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> gameover lose"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> gameover win"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "black", "line": "> quit"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "aa", "side": "white", "line": "> quit"}
+{"event": "complete", "revision": "5ebe82a", "scenario": "aa", "plies": 46, "moves_done": 46, "placed": 0, "promoted": 0, "drops": 0, "captures": 0, "no_promote": false, "promote_choice": false, "live_undo": false, "invalid_rejection": false, "pids": {"black": [31184], "white": [13476]}, "survivors": [], "results": [null, "white"], "timer_still_active": false, "failures": [], "qt_ai_threads": {"black": 1, "white": 1}, "first_clock_ready_seats": ["black", "white"], "terminal": {"winner": "white", "checked": true, "drop_escapes": [], "last_move": "N*5c"}, "debug_visible_after_close": false}
+{"event": "child_exit", "revision": "5ebe82a", "scenario": "aa", "returncode": 0}

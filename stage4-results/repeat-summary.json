@@ -1,0 +1,67 @@
+[
+  {
+    "run": 1,
+    "log": "local/repeat/01-production.txt",
+    "returncode": 0,
+    "exit_hex": "0x00000000",
+    "timed_out": false,
+    "native_crash": false,
+    "moves": 550,
+    "completed_and_idle": true,
+    "completed": 200,
+    "resumed": 100,
+    "games": []
+  },
+  {
+    "run": 2,
+    "log": "local/repeat/02-production.txt",
+    "returncode": 0,
+    "exit_hex": "0x00000000",
+    "timed_out": false,
+    "native_crash": false,
+    "moves": 550,
+    "completed_and_idle": true,
+    "completed": 200,
+    "resumed": 100,
+    "games": []
+  },
+  {
+    "run": 3,
+    "log": "local/repeat/03-production.txt",
+    "returncode": 0,
+    "exit_hex": "0x00000000",
+    "timed_out": false,
+    "native_crash": false,
+    "moves": 550,
+    "completed_and_idle": true,
+    "completed": 200,
+    "resumed": 100,
+    "games": []
+  },
+  {
+    "run": 4,
+    "log": "local/repeat/04-production.txt",
+    "returncode": 0,
+    "exit_hex": "0x00000000",
+    "timed_out": false,
+    "native_crash": false,
+    "moves": 550,
+    "completed_and_idle": true,
+    "completed": 200,
+    "resumed": 100,
+    "games": []
+  },
+  {
+    "run": 5,
+    "log": "local/repeat/05-production.txt",
+    "returncode": 0,
+    "exit_hex": "0x00000000",
+    "timed_out": false,
+    "native_crash": false,
+    "moves": 550,
+    "completed_and_idle": true,
+    "completed": 200,
+    "resumed": 100,
+    "games": []
+  }
+]

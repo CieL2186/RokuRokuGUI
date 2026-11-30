@@ -1,0 +1,20 @@
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "human_turn", "side": null, "processes": 0, "gui": {"rss_bytes": 83836928, "private_bytes": 56684544, "created_100ns": 134404909565573412}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "before_close", "side": null, "processes": 0, "gui": {"rss_bytes": 84422656, "private_bytes": 56762368, "created_100ns": 134404909565573412}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "closed", "side": null, "processes": 0, "gui": {"rss_bytes": 84443136, "private_bytes": 56762368, "created_100ns": 134404909565573412}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> position startpos moves K*6f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> go depth 1"}
+{"event": "complete", "revision": "7e3b76e", "scenario": "ha", "plies": 1, "moves_done": 1, "placed": 1, "promoted": 0, "drops": 0, "captures": 0, "no_promote": false, "promote_choice": false, "live_undo": false, "invalid_rejection": true, "pids": {"white": [29240]}, "survivors": [], "results": [null], "timer_still_active": false, "failures": ["\u5f8c\u624b AI\u30a8\u30e9\u30fc: Crashed: Process crashed"], "qt_ai_threads": {"white": 1}, "first_clock_ready_seats": [], "terminal": null, "debug_visible_after_close": false}
+{"event": "child_exit", "revision": "7e3b76e", "scenario": "ha", "returncode": 1}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "human_turn", "side": null, "processes": 1, "gui": {"rss_bytes": 85987328, "private_bytes": 58208256, "created_100ns": 134404909584498182}, "engines": {"rss_bytes": 65179648, "private_bytes": 60829696}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "before_close", "side": null, "processes": 0, "gui": {"rss_bytes": 86089728, "private_bytes": 58179584, "created_100ns": 134404909584498182}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "closed", "side": null, "processes": 0, "gui": {"rss_bytes": 86106112, "private_bytes": 58179584, "created_100ns": 134404909584498182}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> position startpos moves K*6f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> go depth 1"}
+{"event": "complete", "revision": "5ebe82a", "scenario": "ha", "plies": 1, "moves_done": 1, "placed": 1, "promoted": 0, "drops": 0, "captures": 0, "no_promote": false, "promote_choice": false, "live_undo": false, "invalid_rejection": true, "pids": {"white": [31052]}, "survivors": [], "results": [null, null], "timer_still_active": false, "failures": ["\u5f8c\u624b AI\u30a8\u30e9\u30fc: Crashed: Process crashed"], "qt_ai_threads": {"white": 1}, "first_clock_ready_seats": ["white"], "terminal": null, "debug_visible_after_close": false}
+{"event": "child_exit", "revision": "5ebe82a", "scenario": "ha", "returncode": 1}

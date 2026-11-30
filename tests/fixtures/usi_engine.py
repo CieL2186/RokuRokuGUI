@@ -53,7 +53,7 @@ for line in sys.stdin:
     elif command.startswith("go "):
         print(f"info string searching {command} pid={os.getpid()}", flush=True)
         print("bestmove K*1f", file=sys.stderr, flush=True)
-        if mode in ("no_search", "hold", "no_stop"):
+        if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit"):
             continue
         if mode in ("gated_move", "gated_exit"):
             wait_for_release()
@@ -68,10 +68,14 @@ for line in sys.stdin:
         time.sleep(0.015)
         move = gui_move() if mode == "gui" else next_move[len(moves) % len(next_move)]
         print(f"move {move}\r", flush=True)
+        if mode == "move_then_exit":
+            break
     elif command == "stop":
-        if mode in ("hold", "no_search"):
+        if mode in ("hold", "no_search", "stop_reply_then_exit"):
             time.sleep(0.015)
             print("bestmove K*1f", flush=True)
+            if mode == "stop_reply_then_exit":
+                break
             mode = "normal"
     elif command == "quit" and mode != "ignore_quit":
         break

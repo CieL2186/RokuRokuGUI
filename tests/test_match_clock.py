@@ -223,6 +223,47 @@ class MatchClockTest(unittest.TestCase):
         self.assertEqual(clock.turn_started_at, 0.0)
         self.assertEqual(clock.visible_remaining_ms("black"), 625)
 
+    def test_interruption_keeps_committed_clock_values_and_undo_history(self):
+        for mode, elapsed_display, stopped_display, white_budget in (
+            ("main_time", 59_625, 59_875, 60_000),
+            ("byoyomi", 250, 500, 750),
+            ("increment", 60_625, 60_375, 60_750),
+        ):
+            with self.subTest(mode=mode):
+                controller, clock = self.new_match(
+                    mode, main_time_min=1, black_byoyomi_ms=500, white_byoyomi_ms=750,
+                    black_increment_ms=500, white_increment_ms=750, lose_on_time=True,
+                )
+                match = controller.match_controller
+                self.monotonic.return_value = 0.125
+                self.assertTrue(controller.submit_human_move(BLACK_KING))
+                before_white = clock.snapshot_remaining()
+                self.monotonic.return_value = 0.25
+                self.assertTrue(controller.submit_human_move(WHITE_KING))
+                before_interrupt = clock.snapshot_remaining()
+                clock_history = match._clock_history.copy()
+                board = match.position.get_board().copy()
+                hands = match.position.get_hands()
+                match_id = match._match_id
+                self.monotonic.return_value = 0.5
+                self.assertEqual(clock.visible_remaining_ms("black"), elapsed_display)
+                controller.interrupt_match()
+                self.assertTrue(match.is_ended())
+                self.assertIsNone(clock.turn_started_at)
+                self.monotonic.return_value = 10.0
+                self.assertEqual(clock.visible_remaining_ms("black"), stopped_display)
+                self.assertEqual(clock.remaining_ms, before_interrupt)
+                self.assertEqual(match._clock_history, clock_history)
+                self.assertEqual(match.position.get_move_history(), [BLACK_KING, WHITE_KING])
+                self.assertEqual(match.position.get_board(), board)
+                self.assertEqual(match.position.get_hands(), hands)
+                controller.undo_move()
+                self.assertGreater(match._match_id, match_id)
+                self.assertEqual(match.position.get_move_history(), [BLACK_KING])
+                self.assertEqual(clock.remaining_ms, before_white)
+                self.assertEqual(clock.current_side, "white")
+                self.assertEqual(clock.visible_remaining_ms("white"), white_budget)
+
     def test_settings_keep_initial_time_and_increment_independent(self):
         dialog = MatchSettingDialog()
         self.addCleanup(dialog.close)

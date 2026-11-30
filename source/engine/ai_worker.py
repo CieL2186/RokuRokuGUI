@@ -79,7 +79,7 @@ class AIWorker(QObject):
         self._reported_failure = False
         self._process: USIProcess | None = None
         self._deadline: QTimer | None = None
-        self._search_deadline_ns: int | None = None
+        self._deadline_ns: int | None = None
 
     @Slot()
     def start(self) -> None:
@@ -117,38 +117,54 @@ class AIWorker(QObject):
 
         self._active_search = search
         self._transition(EngineState.SEARCHING)
-        if not self._send(search.position_command) or not self._send(search.go_command):
+        if not self._send(search.position_command):
+            return
+        if self._closing_requested is not None and self._closing_requested.is_set():
+            # go はまだ送っていない。キュー済みの shutdown に勝敗通知と終了を任せる。
+            self._active_search = None
+            self._transition(EngineState.READY)
+            return
+        if not self._send(search.go_command):
             return
 
         timeout_ms = search.response_timeout_ms
         if timeout_ms is None:
             timeout_ms = self.timeouts.search_ms
         if timeout_ms is not None:
-            sent_ns = monotonic_ns()
-            self._search_deadline_ns = sent_ns + timeout_ms * NS_PER_MS
-            self._arm_search_deadline(sent_ns)
+            self._start_deadline(timeout_ms)
             self._log(
                 f"探索応答期限: go 送信から {timeout_ms} ms "
                 f"(match_id={search.request.match_id}, search_id={search.request.search_id})"
             )
 
-    def _arm_search_deadline(self, now_ns: int) -> None:
-        remaining_ns = self._search_deadline_ns - now_ns
-        remaining_ms = (remaining_ns + NS_PER_MS - 1) // NS_PER_MS
-        self._deadline.start(min(remaining_ms, MAX_QT_TIMER_MS))
+    def _start_deadline(self, timeout_ms: int, *, started_ns: int | None = None) -> None:
+        now_ns = monotonic_ns()
+        start = now_ns if started_ns is None else started_ns
+        self._deadline_ns = start + timeout_ms * NS_PER_MS
+        self._arm_deadline(max(0, self._deadline_ns - now_ns))
+
+    def _arm_deadline(self, remaining_ns: int) -> None:
+        if self._deadline is not None:
+            remaining_ms = (remaining_ns + NS_PER_MS - 1) // NS_PER_MS
+            self._deadline.start(min(remaining_ms, MAX_QT_TIMER_MS))
 
     @Slot()
     def stop_search(self) -> None:
         if self.state != EngineState.SEARCHING:
             return
-        self._transition(EngineState.STOPPING, self.timeouts.stop_ms)
-        self._send("stop")
+        self._transition(EngineState.STOPPING)
+        self._send("stop", timeout_ms=self.timeouts.stop_ms)
 
     @Slot()
     @Slot(object)
     def shutdown(self, gameover_result: str | None = None) -> None:
         if self._closing or self.state in (EngineState.QUITTING, EngineState.FINISHED):
             return
+        if self.state in (EngineState.STOPPING, EngineState.AWAITING_SHUTDOWN):
+            if self._deadline_ns is not None and monotonic_ns() >= self._deadline_ns:
+                self._expire_recovery()
+                return
+
         self._closing = True
         self._gameover_result = gameover_result
         if self.state == EngineState.SEARCHING:
@@ -158,8 +174,7 @@ class AIWorker(QObject):
 
     def _transition(self, state: EngineState, timeout_ms: int | None = None) -> None:
         self.state = state
-        if state != EngineState.SEARCHING:
-            self._search_deadline_ns = None
+        self._deadline_ns = None
         if self._deadline is not None:
             self._deadline.stop()
             if timeout_ms is not None:
@@ -168,8 +183,11 @@ class AIWorker(QObject):
     def _log(self, message: str) -> None:
         self.debug_log.emit(f"[{self.side}] {message}")
 
-    def _send(self, command: str) -> bool:
+    def _send(self, command: str, *, timeout_ms: int | None = None) -> bool:
+        state = self.state
         if self._process is not None and self._process.send_line(command):
+            if timeout_ms is not None and self.state == state:
+                self._start_deadline(timeout_ms)
             self._log(f"> {command}")
             return True
         self._fail(f"USI コマンドの送信に失敗しました: {command}")
@@ -179,7 +197,8 @@ class AIWorker(QObject):
     def _on_started(self) -> None:
         if self.state == EngineState.QUITTING:
             # 起動中に終了を依頼された場合も、起動通知までイベントを処理する。
-            self._send("quit")
+            if self._deadline_ns is not None:
+                self._send_quit()
         elif self.state == EngineState.STARTING:
             self._transition(EngineState.WAIT_USI_OK, self.timeouts.initialization_ms)
             self._send("usi")
@@ -205,9 +224,14 @@ class AIWorker(QObject):
 
     def _on_bestmove(self, text: str) -> None:
         search = self._active_search
-        if self._search_deadline_ns is not None and monotonic_ns() >= self._search_deadline_ns:
-            self._search_timed_out(bestmove_received=bool(text))
-            return
+        if self._deadline_ns is not None:
+            now_ns = monotonic_ns()
+            if now_ns >= self._deadline_ns:
+                if self.state == EngineState.STOPPING:
+                    self._expire_recovery()
+                else:
+                    self._search_timed_out(bestmove_received_ns=now_ns if text else None)
+                return
 
         parts = text.split()
         if not parts:
@@ -217,7 +241,7 @@ class AIWorker(QObject):
         if self.state == EngineState.STOPPING:
             self._active_search = None
             if self._reported_failure and not self._closing:
-                # stop の残り時間内に GUI の裁定を待つ。探索には戻さない。
+                # stop の絶対期限とタイマーを引き継いで GUI の裁定を待つ。
                 self.state = EngineState.AWAITING_SHUTDOWN
                 return
             self._transition(EngineState.READY)
@@ -243,33 +267,37 @@ class AIWorker(QObject):
 
     @Slot()
     def _on_timeout(self) -> None:
-        if self.state == EngineState.SEARCHING:
-            if self._search_deadline_ns is not None:
-                now_ns = monotonic_ns()
-                if now_ns < self._search_deadline_ns:
-                    self._arm_search_deadline(now_ns)
-                else:
-                    self._search_timed_out()
+        if self._deadline_ns is not None:
+            remaining_ns = self._deadline_ns - monotonic_ns()
+            if remaining_ns > 0:
+                self._arm_deadline(remaining_ns)
+                return
+            if self.state == EngineState.SEARCHING:
+                self._search_timed_out()
+            elif self.state in (EngineState.STOPPING, EngineState.AWAITING_SHUTDOWN):
+                self._expire_recovery()
+            elif self.state == EngineState.QUITTING:
+                self._log("quit timeout. kill process.")
+                self._kill_process()
             return
-        if self.state == EngineState.QUITTING:
-            self._log("quit timeout. kill process.")
-            self._process.kill()
-            return
-        if self.state in (EngineState.CREATED, EngineState.READY, EngineState.FINISHED):
-            return
+        if self.state in (EngineState.STARTING, EngineState.WAIT_USI_OK, EngineState.WAIT_READY_OK):
+            self._report_failure(f"USI 応答期限切れ: {self.state.name}")
+            self._quit()
+
+    def _expire_recovery(self) -> None:
         if self.state == EngineState.AWAITING_SHUTDOWN:
             self._log("gameover 未送信: 回収期限までに GUI の終了指示が届きませんでした。")
         else:
             self._report_failure(f"USI 応答期限切れ: {self.state.name}")
-            if self.state == EngineState.STOPPING:
-                self._log("gameover 未送信: stop の応答期限までに bestmove を回収できませんでした。")
+            self._log("gameover 未送信: stop の応答期限までに bestmove を回収できませんでした。")
         self._quit()
 
-    def _search_timed_out(self, *, bestmove_received: bool = False) -> None:
+    def _search_timed_out(self, *, bestmove_received_ns: int | None = None) -> None:
         self._report_failure("USI 応答期限切れ: SEARCHING")
-        if bestmove_received:
+        if bestmove_received_ns is not None:
             self._active_search = None
-            self._transition(EngineState.AWAITING_SHUTDOWN, self.timeouts.stop_ms)
+            self._transition(EngineState.AWAITING_SHUTDOWN)
+            self._start_deadline(self.timeouts.stop_ms, started_ns=bestmove_received_ns)
         else:
             self.stop_search()
 
@@ -294,16 +322,32 @@ class AIWorker(QObject):
         was_starting = self.state == EngineState.STARTING
         can_notify = self.state in (EngineState.READY, EngineState.AWAITING_SHUTDOWN)
         result = self._gameover_result
-        self._transition(EngineState.QUITTING, self.timeouts.quit_ms)
+        self._transition(EngineState.QUITTING)
         if self._process is None or not self._process.is_running:
             if result is not None:
                 self._log(f"gameover {result} 未送信: エンジンが終了しました。")
             self._finish()
-        elif not was_starting:
+        elif was_starting:
+            # 起動通知が来ない場合にも終了期限で回収する。
+            self._start_deadline(self.timeouts.quit_ms)
+        else:
             if result is not None and can_notify and not self._send(f"gameover {result}"):
                 self._log(f"gameover {result} 未送信: コマンドを書き込めませんでした。")
-            if not self._send("quit"):
-                self._process.kill()
+            self._send_quit()
+
+    def _send_quit(self) -> None:
+        if self.state != EngineState.QUITTING:
+            return
+        timeout_ms = self.timeouts.quit_ms if self._deadline_ns is None else None
+        if not self._send("quit", timeout_ms=timeout_ms) and self.state == EngineState.QUITTING:
+            self._kill_process()
+
+    def _kill_process(self) -> None:
+        self._transition(EngineState.QUITTING)
+        if self._process.is_running:
+            self._process.kill()
+        else:
+            self._finish()
 
     @Slot(str)
     def _on_process_error(self, message: str) -> None:

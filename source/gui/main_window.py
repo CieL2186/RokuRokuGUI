@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QResizeEvent
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QFont, QResizeEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -13,11 +13,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+
 from source.controller.game_controller import GameController
 from source.gui.board_widget import BoardWidget
 from source.gui.hand_stand_widget import HandStandWidget
 from source.gui.move_list_widget import MoveListWidget
-from source.gui.setting_dialog import SettingDialog
+from source.gui.match_setting_dialog import MatchSettingDialog
+from source.gui.debug_window import DebugWindow
 
 
 class MainWindow(QMainWindow):
@@ -47,27 +49,35 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed,
         )
+        self.clock_label = QLabel("先手: --:-- / 後手: --:--")
+        self.clock_label.setFixedWidth(220)
 
         self.turn_label.setFixedWidth(220)
         self.phase_label.setFixedWidth(220)
 
         self.move_list_widget = MoveListWidget()
 
-        self.new_game_button = QPushButton("新規対局")
-        self.settings_button = QPushButton("設定")
         self.undo_button = QPushButton("1手戻す")
 
         button_width = 220
-        self.new_game_button.setFixedWidth(button_width)
-        self.settings_button.setFixedWidth(button_width)
         self.undo_button.setFixedWidth(button_width)
 
-        self.setting_dialog = SettingDialog(self)
+        self.match_setting_dialog = MatchSettingDialog(self)
 
         self._promotion_square: str | None = None
 
         self._setup_ui()
         self._setup_promotion_widget()
+
+        self.debug_window = DebugWindow()
+        self._setup_menu()
+
+        self.clock_timer = QTimer(self)
+        self.clock_timer.timeout.connect(self._update_clock_label)
+        self.clock_timer.start(200)
+        self._close_retry = QTimer(self)
+        self._close_retry.setSingleShot(True)
+        self._close_retry.timeout.connect(self.close)
 
         self.controller = GameController(
             board_widget=self.board_widget,
@@ -79,9 +89,25 @@ class MainWindow(QMainWindow):
             hand_selection_callback=self._update_hand_selection,
             promotion_request_callback=self._show_promotion_buttons,
             promotion_clear_callback=self._hide_promotion_buttons,
+            debug_log_callback=self.debug_window.append_log,
         )
 
         self._connect_signals()
+
+    def _setup_menu(self) -> None:
+        menu_bar = self.menuBar()
+
+        self.match_action = menu_bar.addAction("対局(&G)")
+        self.match_action.triggered.connect(self._on_match_clicked)
+
+        view_menu = menu_bar.addMenu("表示(&V)")
+
+        self.debug_action = view_menu.addAction("デバッグウィンドウ(&D)")
+        self.debug_action.triggered.connect(self._show_debug_window)
+
+        self.flip_board_action = view_menu.addAction("手番表示反転(&F)")
+        self.flip_board_action.setCheckable(True)
+        self.flip_board_action.toggled.connect(self._on_flip_board_toggled)
 
     def _setup_ui(self) -> None:
         central_widget = QWidget()
@@ -92,12 +118,12 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(10)
         central_widget.setLayout(root_layout)
 
-        # 左: 後手駒台 + 棋譜
-        left_layout = QVBoxLayout()
-        left_layout.setSpacing(8)
-        left_layout.addWidget(self.white_hand_stand)
-        left_layout.addWidget(QLabel("棋譜"))
-        left_layout.addWidget(self.move_list_widget, stretch=1)
+        # 左: 駒台 + 棋譜
+        self.left_layout = QVBoxLayout()
+        self.left_layout.setSpacing(8)
+        self.left_layout.addWidget(self.white_hand_stand)
+        self.left_layout.addWidget(QLabel("棋譜"))
+        self.left_layout.addWidget(self.move_list_widget, stretch=1)
 
         # 中央: 盤
         center_layout = QVBoxLayout()
@@ -111,21 +137,20 @@ class MainWindow(QMainWindow):
         right_panel = QWidget()
         right_panel.setFixedWidth(230)
 
-        right_layout = QVBoxLayout()
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(6)
-        right_panel.setLayout(right_layout)
+        self.right_layout = QVBoxLayout()
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(6)
+        right_panel.setLayout(self.right_layout)
 
-        right_layout.addWidget(self.status_label)
-        right_layout.addWidget(self.turn_label)
-        right_layout.addWidget(self.phase_label)
-        right_layout.addWidget(self.new_game_button)
-        right_layout.addWidget(self.settings_button)
-        right_layout.addWidget(self.undo_button)
-        right_layout.addStretch()
-        right_layout.addWidget(self.black_hand_stand)
+        self.right_layout.addWidget(self.status_label)
+        self.right_layout.addWidget(self.turn_label)
+        self.right_layout.addWidget(self.phase_label)
+        self.right_layout.addWidget(self.clock_label)
+        self.right_layout.addWidget(self.undo_button)
+        self.right_layout.addStretch()
+        self.right_layout.addWidget(self.black_hand_stand)
 
-        root_layout.addLayout(left_layout, stretch=0)
+        root_layout.addLayout(self.left_layout, stretch=0)
         root_layout.addLayout(center_layout, stretch=1)
         root_layout.addWidget(right_panel, stretch=0)
 
@@ -146,14 +171,27 @@ class MainWindow(QMainWindow):
         self.promotion_widget.setStyleSheet(
             """
             QFrame#promotionWidget {
-                background-color: rgba(255, 255, 255, 210);
-                border: 1px solid #666666;
-                border-radius: 3px;
+                background-color: rgba(255, 255, 255, 230);
+                border: 1px solid #6b4a20;
+                border-radius: 4px;
             }
+
             QFrame#promotionWidget QPushButton {
+                color: #111111;
+                background-color: #f0d49a;
+                border: 1px solid #7a4a20;
+                border-radius: 4px;
                 padding: 0px;
                 margin: 0px;
                 font-weight: bold;
+            }
+
+            QFrame#promotionWidget QPushButton:hover {
+                background-color: #f7e3b4;
+            }
+
+            QFrame#promotionWidget QPushButton:pressed {
+                background-color: #d8b873;
             }
             """
         )
@@ -161,8 +199,6 @@ class MainWindow(QMainWindow):
         self.promotion_widget.hide()
 
     def _connect_signals(self) -> None:
-        self.new_game_button.clicked.connect(self._on_new_game_clicked)
-        self.settings_button.clicked.connect(self._on_settings_clicked)
         self.undo_button.clicked.connect(self._on_undo_clicked)
 
         self.promote_button.clicked.connect(
@@ -178,13 +214,9 @@ class MainWindow(QMainWindow):
         self.black_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
         self.white_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
 
-    def _on_new_game_clicked(self) -> None:
-        self.controller.new_game_from_settings(self.setting_dialog.get_settings())
-
-    def _on_settings_clicked(self) -> None:
-        if self.setting_dialog.exec():
-            settings = self.setting_dialog.get_settings()
-            self._set_status(f"設定を更新しました: {settings['game_mode']}")
+    def _update_clock_label(self) -> None:
+        self.clock_label.setText(self.controller.get_clock_display_text())
+        self.controller.check_timeout()
 
     def _on_undo_clicked(self) -> None:
         self.controller.undo_move()
@@ -268,6 +300,20 @@ class MainWindow(QMainWindow):
 
         self.promotion_widget.move(x, y)
 
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self.clock_timer.stop()
+        if self.controller.drain_ai_turns():
+            event.ignore()
+            if self.isEnabled():
+                self.setEnabled(False)
+                self._set_status("AI エンジンの終了を待っています。")
+            if not self._close_retry.isActive():
+                self._close_retry.start(50)
+            return
+        self._close_retry.stop()
+        self.debug_window.close()
+        super().closeEvent(event)
+
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
 
@@ -297,6 +343,49 @@ class MainWindow(QMainWindow):
         self.promote_button.setFont(font)
         self.no_promote_button.setFont(font)
 
+    # =========================
+    # 対局ウィンドウUI
+    # =========================
+
+    def _on_match_clicked(self) -> None:
+        if self.match_setting_dialog.exec():
+            settings = self.match_setting_dialog.get_settings()
+            self.controller.new_game_from_settings(settings)
+
+    # =========================
+    # 表示UI
+    # =========================
+
+    def _show_debug_window(self) -> None:
+        self.debug_window.show()
+        self.debug_window.raise_()
+        self.debug_window.activateWindow()
+
+    def _set_hand_stands_flipped(self, flipped: bool) -> None:
+        self.left_layout.removeWidget(self.black_hand_stand)
+        self.left_layout.removeWidget(self.white_hand_stand)
+        self.right_layout.removeWidget(self.black_hand_stand)
+        self.right_layout.removeWidget(self.white_hand_stand)
+
+        if flipped:
+            self.left_layout.insertWidget(0, self.black_hand_stand)
+            self.right_layout.addWidget(self.white_hand_stand)
+        else:
+            self.left_layout.insertWidget(0, self.white_hand_stand)
+            self.right_layout.addWidget(self.black_hand_stand)
+
+        self._refresh_hand_stands_state()
+
+    def _on_flip_board_toggled(self, checked: bool) -> None:
+        self.board_widget.set_flipped(checked)
+
+        self.black_hand_stand.set_flipped(checked)
+        self.white_hand_stand.set_flipped(checked)
+
+        self._set_hand_stands_flipped(checked)
+
+        if self.promotion_widget.isVisible():
+            self._reposition_promotion_widget()
 
 if __name__ == "__main__":
     from PySide6.QtWidgets import QApplication

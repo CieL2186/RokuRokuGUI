@@ -48,6 +48,9 @@ desktop.ini
 # Logs
 *.log
 
+# Local engine verification runs and original transcripts
+/stage4-results/local/
+
 # Local settings
 .env
 .env.*

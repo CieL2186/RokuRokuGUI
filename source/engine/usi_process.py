@@ -1,44 +1,75 @@
 from __future__ import annotations
 
-import subprocess
+import locale
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QProcess, Signal, SignalInstance, Slot
 
 
-class USIProcess:
-    def __init__(self, engine_path: str) -> None:
-        self.engine_path = engine_path
-        self.proc: subprocess.Popen[str] | None = None
+class USIProcess(QObject):
+    started = Signal()
+    stdout_line = Signal(str)
+    stderr_line = Signal(str)
+    error = Signal(str)
+    finished = Signal(int, object)
 
-    def start(self) -> None:
-        self.proc = subprocess.Popen(
-            [self.engine_path],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-        )
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._process = QProcess(self)
+        self._stdout = bytearray()
+        self._stderr = bytearray()
+        self._encoding = locale.getpreferredencoding(False)
+        self._process.started.connect(self.started)
+        self._process.readyReadStandardOutput.connect(self._read_stdout)
+        self._process.readyReadStandardError.connect(self._read_stderr)
+        self._process.errorOccurred.connect(self._on_error)
+        self._process.finished.connect(self._on_finished)
 
-    def send_line(self, line: str) -> None:
-        if self.proc is None or self.proc.stdin is None:
-            raise RuntimeError("Engine process is not running.")
+    @property
+    def is_running(self) -> bool:
+        return self._process.state() != QProcess.ProcessState.NotRunning
 
-        self.proc.stdin.write(line + "\n")
-        self.proc.stdin.flush()
+    @property
+    def process_id(self) -> int:
+        return self._process.processId()
 
-    def read_line(self) -> str:
-        if self.proc is None or self.proc.stdout is None:
-            raise RuntimeError("Engine process is not running.")
+    def start(self, engine_path: str, arguments: tuple[str, ...] = ()) -> None:
+        engine_file = Path(engine_path).absolute()
+        self._process.setWorkingDirectory(str(engine_file.parent))
+        self._process.start(str(engine_file), list(arguments))
 
-        return self.proc.stdout.readline().strip()
+    def send_line(self, line: str) -> bool:
+        data = (line + "\n").encode(self._encoding)
+        return self._process.write(data) == len(data)
 
-    def stop(self) -> None:
-        if self.proc is None:
-            return
+    def kill(self) -> None:
+        self._process.kill()
 
-        try:
-            self.send_line("quit")
-        except Exception:
-            pass
+    def _receive(self, data: bytes, buffer: bytearray, signal: SignalInstance) -> None:
+        buffer.extend(data)
+        lines = buffer.split(b"\n")
+        buffer[:] = lines.pop()
+        for line in lines:
+            signal.emit(line.rstrip(b"\r").decode(self._encoding, errors="replace"))
 
-        self.proc.terminate()
-        self.proc = None
+    @Slot()
+    def _read_stdout(self) -> None:
+        self._receive(bytes(self._process.readAllStandardOutput()), self._stdout, self.stdout_line)
+
+    @Slot()
+    def _read_stderr(self) -> None:
+        self._receive(bytes(self._process.readAllStandardError()), self._stderr, self.stderr_line)
+
+    @Slot(QProcess.ProcessError)
+    def _on_error(self, error: QProcess.ProcessError) -> None:
+        self.error.emit(f"{error.name}: {self._process.errorString()}")
+
+    @Slot(int, QProcess.ExitStatus)
+    def _on_finished(self, exit_code: int, status: QProcess.ExitStatus) -> None:
+        self._read_stdout()
+        self._read_stderr()
+        if self._stderr:
+            self.stderr_line.emit(self._stderr.decode(self._encoding, errors="replace"))
+        self._stdout.clear()
+        self._stderr.clear()
+        self.finished.emit(exit_code, status)

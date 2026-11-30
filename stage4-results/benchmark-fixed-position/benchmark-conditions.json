@@ -1,0 +1,25 @@
+{
+  "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "engine": "../RokuRokuShogi_nnue/build/NNUE/YaneuraOu-NNUE.exe",
+  "engine_sha256": "a17890e39d301dde804e2e64fbe17167b05b719210fc1ae652400570fa423282",
+  "history_sha256": "6de89b0d495c9d0e7e19f006c2d5c6b301fbf2b82f5e01f01c268a929993fe49",
+  "trials_per_revision": 15,
+  "plies_before": [
+    13,
+    13,
+    13,
+    13,
+    13,
+    13,
+    13,
+    13
+  ],
+  "order": "AB, BA alternating",
+  "search": "go depth 1",
+  "qt_platform": "offscreen",
+  "setup": "one white AI, paired fixed positions, debug callback disabled",
+  "eval_sha256": "ff77c07a3fe7725afa63dcb67b0d5617b2aea43fb14ffc4116469813533f0307",
+  "pyside": "6.11.0"
+}

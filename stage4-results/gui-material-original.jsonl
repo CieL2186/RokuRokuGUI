@@ -1,0 +1,26 @@
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "human_turn", "side": null, "processes": 0, "gui": {"rss_bytes": 83902464, "private_bytes": 56668160, "created_100ns": 134404909533284285}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 84602880, "private_bytes": 56930304, "created_100ns": 134404909533284285}, "engines": {"rss_bytes": 248340480, "private_bytes": 242991104}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "before_close", "side": null, "processes": 1, "gui": {"rss_bytes": 84615168, "private_bytes": 56913920, "created_100ns": 134404909533284285}, "engines": {"rss_bytes": 248242176, "private_bytes": 242876416}}
+{"event": "memory", "revision": "7e3b76e", "scenario": "ha", "kind": "closed", "side": null, "processes": 0, "gui": {"rss_bytes": 84664320, "private_bytes": 56860672, "created_100ns": 134404909533284285}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> position startpos moves K*6f"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "< bestmove 1g1f ponder 1c1d"}
+{"event": "usi", "revision": "7e3b76e", "scenario": "ha", "side": "white", "line": "> quit"}
+{"event": "complete", "revision": "7e3b76e", "scenario": "ha", "plies": 1, "moves_done": 1, "placed": 1, "promoted": 0, "drops": 0, "captures": 0, "no_promote": false, "promote_choice": false, "live_undo": false, "invalid_rejection": true, "pids": {"white": [33332]}, "survivors": [], "results": [null], "timer_still_active": false, "failures": ["\u5f8c\u624b AI\u30a8\u30e9\u30fc: Invalid bestmove response: 1g1f"], "qt_ai_threads": {"white": 1}, "first_clock_ready_seats": [], "terminal": null, "debug_visible_after_close": false}
+{"event": "child_exit", "revision": "7e3b76e", "scenario": "ha", "returncode": 1}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "human_turn", "side": null, "processes": 1, "gui": {"rss_bytes": 85811200, "private_bytes": 57970688, "created_100ns": 134404909546387640}, "engines": {"rss_bytes": 247734272, "private_bytes": 242696192}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "bestmove", "side": "white", "processes": 1, "gui": {"rss_bytes": 85942272, "private_bytes": 58068992, "created_100ns": 134404909546387640}, "engines": {"rss_bytes": 248348672, "private_bytes": 243003392}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "before_close", "side": null, "processes": 1, "gui": {"rss_bytes": 85954560, "private_bytes": 58052608, "created_100ns": 134404909546387640}, "engines": {"rss_bytes": 248250368, "private_bytes": 242884608}}
+{"event": "memory", "revision": "5ebe82a", "scenario": "ha", "kind": "closed", "side": null, "processes": 0, "gui": {"rss_bytes": 86036480, "private_bytes": 58044416, "created_100ns": 134404909546387640}, "engines": {"rss_bytes": 0, "private_bytes": 0}}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> usi"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> isready"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> usinewgame"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> position startpos moves K*6f"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> go depth 1"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "< bestmove 1g1f ponder 1c1d"}
+{"event": "usi", "revision": "5ebe82a", "scenario": "ha", "side": "white", "line": "> quit"}
+{"event": "complete", "revision": "5ebe82a", "scenario": "ha", "plies": 1, "moves_done": 1, "placed": 1, "promoted": 0, "drops": 0, "captures": 0, "no_promote": false, "promote_choice": false, "live_undo": false, "invalid_rejection": true, "pids": {"white": [7784]}, "survivors": [], "results": [null, null], "timer_still_active": false, "failures": ["\u5f8c\u624b AI\u30a8\u30e9\u30fc: Invalid bestmove response: 1g1f"], "qt_ai_threads": {"white": 1}, "first_clock_ready_seats": ["white"], "terminal": null, "debug_visible_after_close": false}
+{"event": "child_exit", "revision": "5ebe82a", "scenario": "ha", "returncode": 1}

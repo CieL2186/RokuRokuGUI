@@ -12,6 +12,7 @@ from source.core.position import Position
 from source.controller.match_controller import GameState, MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
 from source.engine.ai_worker import AIWorker, EngineSearch
+from source.engine.search_limits import build_search_limits
 
 
 class GameController:
@@ -121,7 +122,6 @@ class GameController:
                 side=side,
                 engine_path=engine_path,
                 debug_log_callback=self._debug_log,
-                go_option_provider=self._get_go_option,
             )
         return HumanPlayer(side, self)
 
@@ -160,7 +160,6 @@ class GameController:
     def _on_engine_failure(self, player: AIPlayer, request: SearchRequest | None, message: str) -> None:
         if self._engines.get(player.side) is not player or self.match_controller.is_ended():
             return
-        self._debug_log(f"[{player.side}] AIエラー: {message}")
         if request is None:
             self.match_controller.engine_failed(player.side, message)
         else:
@@ -169,6 +168,8 @@ class GameController:
     def _on_game_over(self, result: str | None) -> None:
         self._awaiting_ready.clear()
         self.clear_human_selection()
+        if self._match_settings is not None:
+            self._debug_log(f"[対局終了] {self._status_text}")
         if self._engines:
             self._status_before_reap = self._status_text
             self._set_status(f"{self._status_text} AIエンジンを回収中です。")
@@ -316,45 +317,6 @@ class GameController:
             self._debug_log_callback(text)
         else:
             print(text)
-
-    def _build_go_option(self, settings: dict[str, object]) -> str:
-        time_mode = str(settings.get("time_mode", "none"))
-
-        if time_mode == "main_time":
-            hour = int(settings.get("main_time_hour", 0))
-            minute = int(settings.get("main_time_min", 10))
-            byoyomi_sec = int(settings.get("byoyomi_sec", 10))
-
-            main_ms = (hour * 60 + minute) * 60 * 1000
-            byoyomi_ms = max(byoyomi_sec * 1000, 0)
-
-            # 持ち時間0分・秒読み0秒だと危ないので最低1秒は渡す
-            if main_ms <= 0 and byoyomi_ms <= 0:
-                byoyomi_ms = 1000
-
-            return f"btime {main_ms} wtime {main_ms} byoyomi {byoyomi_ms}"
-
-        if time_mode == "byoyomi":
-            byoyomi_sec = int(settings.get("byoyomi_sec", 1))
-            byoyomi_ms = max(byoyomi_sec * 1000, 1000)
-
-            return f"btime 0 wtime 0 byoyomi {byoyomi_ms}"
-
-        if time_mode == "increment":
-            increment_sec = int(settings.get("increment_sec", 1))
-            increment_ms = max(increment_sec * 1000, 1000)
-
-            return f"btime 0 wtime 0 binc {increment_ms} winc {increment_ms}"
-
-        # 秒読みも加算もなし
-        # 今はAIが無限に考え続けるのを避けるため、仮で1秒思考にする
-        return "btime 0 wtime 0 byoyomi 1000"
-    
-    def _get_go_option(self) -> str:
-        if self.match_clock is None:
-            return "btime 1000 wtime 1000 byoyomi 1000"
-
-        return self.match_clock.make_go_option()
 
     def _notify_hand_selection(self, side: str | None, piece: str | None) -> None:
         if self._hand_selection_callback is not None:
@@ -707,13 +669,11 @@ class AIPlayer(QObject):
         side: str,
         engine_path: str,
         debug_log_callback: Callable[[str], None] | None = None,
-        go_option_provider: Callable[[], str] | None = None,
     ) -> None:
         super().__init__()
         self.side = side
         self.engine_path = engine_path
         self.debug_log_callback = debug_log_callback
-        self.go_option_provider = go_option_provider
         self.match_controller: MatchController | None = None
 
         self._thread: QThread | None = None
@@ -739,15 +699,16 @@ class AIPlayer(QObject):
             return
 
         position_command = self.match_controller.get_position_command()
-
-        go_option = (
-            self.go_option_provider()
-            if self.go_option_provider is not None
-            else "btime 1000 wtime 1000 byoyomi 1000"
+        go_command, timeout_ms, fallback_reason = build_search_limits(
+            self.match_controller.match_clock, request.side,
         )
-
-        self._on_debug_log(f"[{self.side}] go option: {go_option}")
-        self._search_requested.emit(EngineSearch(request, position_command))
+        if self.match_controller.check_timeout():
+            return
+        if fallback_reason is not None:
+            self._on_debug_log(f"[{self.side}] {fallback_reason}")
+        self._search_requested.emit(EngineSearch(
+            request, position_command, go_command=go_command, response_timeout_ms=timeout_ms,
+        ))
 
     def start_engine(self) -> None:
         if self.is_busy or self._closing.is_set():

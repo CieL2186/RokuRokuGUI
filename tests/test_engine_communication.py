@@ -8,11 +8,12 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer
-from source.controller.match_controller import GameState, SearchRequest
+from source.controller.match_clock import MatchClock
+from source.controller.match_controller import GameState, MatchController, SearchRequest
 from source.core.move import Move
 from source.engine.ai_worker import AIWorker, EngineSearch, EngineState, EngineTimeouts
 from source.engine.usi_process import USIProcess
@@ -441,6 +442,117 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(indexes, sorted(indexes))
         self.assertLess(logs.index("[white] > gameover win"), logs.index("[white] > quit"))
 
+    def test_gui_uses_its_clock_when_the_communication_timeout_arrives_first(self):
+        for lose_on_time in (True, False):
+            with self.subTest(lose_on_time=lose_on_time):
+                gui_time = Mock(return_value=0.0)
+                worker_time = Mock(return_value=0)
+                with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time)),
+                      patch("source.engine.ai_worker.monotonic_ns", worker_time)):
+                    window, controller, logs = self.start_gui_match(
+                        "hold", "normal", time_mode="byoyomi", lose_on_time=lose_on_time,
+                        black_byoyomi_ms=125, white_byoyomi_ms=500,
+                    )
+                    window.clock_timer.stop()
+                    player = controller.black_player
+                    self.wait_until(lambda: any("探索応答期限: go 送信から 30000 ms" in line
+                                                for line in logs if line.startswith("[black]")))
+                    request = controller.match_controller._active_search
+                    gui_time.return_value = 0.126
+                    worker_time.return_value = 30_000_000_000
+                    QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+                    self.wait_until(lambda: not controller._engines)
+                    self.assertEqual(controller.position.get_move_history(), [])
+                    self.assertFalse(player.is_busy)
+                    self.assertEqual(logs.count("[black] > stop"), 1)
+                    self.assertEqual(logs.count("[black] > quit"), 1)
+                    self.assertEqual(sum("通信エラー: USI 応答期限切れ: SEARCHING" in line for line in logs), 1)
+                    if lose_on_time:
+                        self.assertIn("先手 時間切れ", window.status_label.text())
+                        sequence = ("[black] > stop", "[black] < bestmove K*1f",
+                                    "[black] > gameover lose", "[black] > quit")
+                        self.assertEqual([logs.index(line) for line in sequence],
+                                         sorted(logs.index(line) for line in sequence))
+                        self.assertEqual(logs.count("[white] > gameover win"), 1)
+                        self.assertTrue(any(line.startswith("[対局終了] 先手 時間切れ") for line in logs))
+                    else:
+                        self.assertIn("先手 AIエラー", window.status_label.text())
+                        self.assertFalse(any("> gameover" in line for line in logs))
+                        self.assertTrue(any(line.startswith("[対局終了] 先手 AIエラー") for line in logs))
+
+                    controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
+                    controller._on_engine_failure(player, request, "遅延した通信エラー")
+                    self.assertFalse(controller.match_controller.submit_ai_move(
+                        request, Move(None, "6f", drop_piece="K"),
+                    ))
+                    self.assertEqual(controller.match_controller.state, GameState.WAIT_HUMAN)
+
+    def test_time_already_expired_at_dispatch_does_not_start_a_search(self):
+        for elapsed, should_search in ((0.0, True), (0.001, False)):
+            with self.subTest(elapsed=elapsed):
+                monotonic = Mock(return_value=0.0)
+                match = MatchController()
+                player = AIPlayer("black", "fixture")
+                searches = []
+                player._search_requested.connect(searches.append)
+                match.setup_players(player, Mock(is_human=True))
+                match.set_match_clock(MatchClock({"time_mode": "byoyomi", "lose_on_time": True}))
+
+                def build_position():
+                    monotonic.return_value = elapsed
+                    return "position startpos"
+
+                with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=monotonic)),
+                      patch.object(match, "get_position_command", side_effect=build_position)):
+                    match.new_game()
+                self.assertEqual(bool(searches), should_search)
+                self.assertEqual(match.is_ended(), not should_search)
+                if should_search:
+                    self.assertEqual(searches[0].go_command, "go btime 0 wtime 0 byoyomi 0")
+
+    def test_can_close_or_switch_matches_while_reaping_an_unresponsive_search(self):
+        for close_window in (False, True):
+            with self.subTest(close_window=close_window):
+                worker_time = Mock(return_value=0)
+                with patch("source.engine.ai_worker.monotonic_ns", worker_time):
+                    window, controller, logs = self.start_gui_match("no_stop", None, time_mode="none")
+                    player = controller.black_player
+                    self.wait_until(lambda: any("探索応答期限: go 送信から 30000 ms" in line for line in logs))
+                    worker_time.return_value = 30_000_000_000
+                    QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+                    self.wait_until(lambda: "[black] > stop" in logs and controller.is_ended())
+                    self.assertTrue(player.is_busy)
+                    if close_window:
+                        window.close()
+                        self.wait_until(lambda: not window.isVisible())
+                    else:
+                        controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
+                        self.wait_until(lambda: controller.match_controller.state == GameState.WAIT_HUMAN)
+                    self.assertFalse(player.is_busy)
+                    self.assertEqual(controller.position.get_move_history(), [])
+                    self.assertEqual(logs.count("[black] > stop"), 1)
+                    self.assertEqual(logs.count("[black] > quit"), 1)
+                    self.assertFalse(any("> gameover" in line for line in logs))
+                    self.assertTrue(any("gameover 未送信: stop の応答期限" in line for line in logs))
+
+    def test_sends_each_seats_byoyomi_to_its_process(self):
+        _, _, logs = self.start_gui_match(
+            "normal", "normal", time_mode="byoyomi", black_byoyomi_ms=3500, white_byoyomi_ms=4750,
+        )
+        for side, milliseconds in (("black", 3500), ("white", 4750)):
+            go = f"go btime 0 wtime 0 byoyomi {milliseconds}"
+            self.wait_until(lambda: any(line.startswith(f"[{side}] < info string searching {go} pid=")
+                                        for line in logs))
+            self.assertIn(f"[{side}] > {go}", logs)
+
+    def test_zero_budget_without_time_loss_logs_the_depth_one_fallback(self):
+        _, controller, logs = self.start_gui_match("normal", None, time_mode="main_time")
+        self.wait_until(lambda: controller.match_controller.state == GameState.WAIT_HUMAN)
+        self.assertEqual(len(controller.position.get_move_history()), 1)
+        self.assertIn("[black] > go depth 1", logs)
+        self.assertTrue(any(line.startswith("[black] 手番の使用可能時間が0ms")
+                            and "時間切れ負けが無効" in line for line in logs))
+
     def test_normal_end_and_undo_reap_then_restore_clock_and_restart(self):
         window, controller, logs = self.start_gui_match(
             None, "ignore_quit", time_mode="main_time", black_main_time_min=1, white_main_time_min=1,
@@ -560,4 +672,13 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(clock.turn_started_at, 20.0)
         self.assertEqual(clock.visible_remaining_ms("black"), 875)
         self.assertEqual(logs.count("[white] > usinewgame"), 2)
-        self.assertEqual(logs.count("[white] > go depth 1"), 3)
+        self.assertEqual(
+            [line for line in logs if line.startswith("[white] > go ")],
+            ["[white] > go btime 375 wtime 60000 binc 500 winc 750"]
+            + ["[white] > go btime 750 wtime 60500 binc 500 winc 750"] * 2,
+        )
+        monotonic.return_value = 20.125
+        self.assertTrue(controller.submit_human_move(third_move))
+        monotonic.return_value = 20.375
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.assertEqual(logs.count("[white] > go btime 750 wtime 60500 binc 500 winc 750"), 3)

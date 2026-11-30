@@ -63,7 +63,8 @@ class MatchClockTest(unittest.TestCase):
         self.assertEqual(clock.visible_remaining_ms("black"), 0)
         clock.start_turn("black")
         self.assertEqual(clock.visible_remaining_ms("black"), 500)
-        self.assertEqual(clock.make_go_option(), "btime 0 wtime 60000 binc 500 winc 250")
+        self.assertEqual(clock.turn_budget_ms("black"), 500)
+        self.assertEqual(clock.remaining_ms["black"], 0)
         self.monotonic.return_value = 0.125
         self.assertFalse(clock.finish_turn("black").timed_out)
         self.assertEqual(clock.remaining_ms["black"], 375)

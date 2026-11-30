@@ -111,7 +111,7 @@ class MatchClock:
             return ClockResult(timed_out=False, elapsed_ms=0)
 
         elapsed = self.elapsed_ms()
-        budget = self._turn_budget_ms(side)
+        budget = self.turn_budget_ms(side)
         if self._is_timeout(budget, elapsed):
             # MatchController が着手を取り消した後で時間切れを確定する。
             return ClockResult(timed_out=True, elapsed_ms=elapsed)
@@ -122,7 +122,8 @@ class MatchClock:
         self.stop_current_turn()
         return ClockResult(timed_out=False, elapsed_ms=elapsed)
 
-    def _turn_budget_ms(self, side: Side) -> int | None:
+    def turn_budget_ms(self, side: Side) -> int | None:
+        """手番の開始時に使える時間。時間制限なしでは None。"""
         if self.time_mode == "main_time":
             return self.remaining_ms[side]
         if self.time_mode == "byoyomi":
@@ -145,29 +146,6 @@ class MatchClock:
         self.remaining_ms.update(snapshot)
         self._timed_out_side = None
         self.stop_current_turn()
-
-    def make_go_option(self) -> str:
-        side = self.current_side or "black"
-
-        if self.time_mode == "main_time":
-            return (
-                f"btime {self.remaining_ms['black']} "
-                f"wtime {self.remaining_ms['white']}"
-            )
-
-        if self.time_mode == "byoyomi":
-            byoyomi_ms = max(self.byoyomi_ms[side], 1)
-            return f"btime 0 wtime 0 byoyomi {byoyomi_ms}"
-
-        if self.time_mode == "increment":
-            return (
-                f"btime {self.remaining_ms['black']} "
-                f"wtime {self.remaining_ms['white']} "
-                f"binc {self.increment_ms['black']} "
-                f"winc {self.increment_ms['white']}"
-            )
-
-        return "movetime 1000"
 
     def display_text(self) -> str:
         black_text = self._side_display_text("black")
@@ -201,7 +179,7 @@ class MatchClock:
         return f"{minute:02d}:{second:02d}"
 
     def visible_remaining_ms(self, side: Side) -> int | None:
-        budget = self._turn_budget_ms(side)
+        budget = self.turn_budget_ms(side)
         if budget is None:
             return None
         if side == self._timed_out_side:
@@ -215,7 +193,7 @@ class MatchClock:
     def is_current_turn_timeout(self) -> bool:
         if self.current_side is None:
             return False
-        return self._is_timeout(self._turn_budget_ms(self.current_side), self.elapsed_ms())
+        return self._is_timeout(self.turn_budget_ms(self.current_side), self.elapsed_ms())
 
     def stop_current_turn(self) -> None:
         self.current_side = None

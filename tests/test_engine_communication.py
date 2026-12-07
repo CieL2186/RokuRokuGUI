@@ -14,6 +14,7 @@ from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer
+from source.controller.end_settings import Adjudication
 from source.controller.match_clock import MatchClock
 from source.controller.match_controller import EndReason, GameState, MatchController, MatchOutcome, SearchRequest
 from source.core.move import Move
@@ -1051,6 +1052,108 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(match.end_settings.mutual_entry_plies, 5)
         controller.new_game_from_settings({})
         self.assertFalse(match.end_settings.mutual_entry_enabled)
+
+    def test_automatic_rematch_limit_and_repeated_real_engine_reaping(self):
+        _, controller, logs = self.start_gui_match(
+            "repetition", "repetition", time_mode="none", automatic_restart=True, restart_limit=3,
+            repetition_adjudication=Adjudication.RESTART,
+        )
+        match = controller.match_controller
+        old_players = []
+        completed = match.on_game_over
+
+        def observe(result):
+            old_players.extend(controller._engines.values())
+            completed(result)
+
+        match.on_game_over = observe
+        self.wait_until(lambda: len(controller.finished_matches) == 3 and match.is_ended()
+                        and not controller._engines and not controller.rematch_pending)
+        records = controller.finished_matches
+        self.assertEqual(controller._automatic_restarts, 3)
+        self.assertEqual(len({record.series_id for record in records}), 1)
+        self.assertEqual([record.plies for record in records], [28, 28, 28])
+        self.assertEqual(len({record.match_id for record in records} | {match._match_id}), 4)
+        self.assertEqual(len(old_players), 8)
+        self.assertTrue(all(not player.is_busy for player in old_players))
+        self.assertIn("上限", controller._status_text)
+        for side in ("black", "white"):
+            self.assertEqual(logs.count(f"[{side}] > gameover draw"), 4)
+            self.assertEqual(logs.count(f"[{side}] > quit"), 4)
+        old = SearchRequest(records[-1].match_id, match._search_id, "black")
+        self.assertFalse(match.submit_ai_move(old, Move(None, "6f", drop_piece="K")))
+        controller.new_game_from_settings({})
+        self.assertEqual(controller.finished_matches, ())
+        self.assertEqual(controller._automatic_restarts, 0)
+
+    def test_rematch_cannot_start_during_reaping_and_user_actions_win(self):
+        for operation in ("cancel", "undo", "new", "close"):
+            with self.subTest(operation=operation):
+                reached_quit, release_quit = Event(), Event()
+                send_quit = AIWorker._send_quit
+
+                def delay_quit(worker):
+                    reached_quit.set()
+                    release_quit.wait(4)
+                    send_quit(worker)
+
+                with patch.object(AIWorker, "_send_quit", delay_quit):
+                    window, controller, _ = self.start_gui_match(
+                        "repetition", "repetition", time_mode="none", automatic_restart=True,
+                        repetition_adjudication=Adjudication.RESTART,
+                    )
+                    match = controller.match_controller
+                    try:
+                        self.wait_until(reached_quit.is_set)
+                        old_id = match._match_id
+                        request = controller._pending_rematch
+                        self.assertIsNotNone(request)
+                        self.assertFalse(controller._can_start_rematch(request))
+                        if operation == "new":
+                            controller.new_game_from_settings({})
+                        elif operation == "undo":
+                            controller.undo_move()
+                        elif operation == "close":
+                            window.close()
+                        else:
+                            controller.interrupt_match()
+                        self.assertFalse(controller.rematch_pending)
+                    finally:
+                        release_quit.set()
+                    if operation == "undo":
+                        # The fixture plays the same final move again after undo.
+                        self.wait_until(lambda: match._match_id > old_id)
+                        self.assertEqual(controller.finished_matches, ())
+                        window.close()
+                        self.wait_until(lambda: not controller._engines)
+                    else:
+                        self.wait_until(lambda: not controller._engines)
+                        self.assertEqual(controller.finished_matches, ())
+                        if operation != "new":
+                            self.assertEqual(match.result.outcome, MatchOutcome.DRAW)
+
+    def test_forced_rematch_reaping_and_next_engine_start_failure_keep_old_result(self):
+        _, controller, logs = self.start_gui_match(
+            "repetition_ignore_quit", "repetition", time_mode="none", automatic_restart=True,
+            repetition_adjudication=Adjudication.RESTART,
+        )
+        match = controller.match_controller
+        begin = controller._begin_new_game
+        old_players = tuple(controller._engines.values())
+
+        def fail_next_engine(settings, *args, **kwargs):
+            self.assertTrue(all(not player.is_busy for player in old_players))
+            self.assertTrue(any("quit timeout. kill process." in line for line in logs))
+            return begin(settings | {"black_engine_path": str(FIXTURE / "missing.exe")}, *args, **kwargs)
+
+        with patch.object(controller, "_begin_new_game", side_effect=fail_next_engine):
+            self.wait_until(lambda: controller.finished_matches and match.is_ended() and not controller._engines)
+        record, = controller.finished_matches
+        self.assertEqual(record.result.reason, EndReason.REPETITION)
+        self.assertEqual(record.result.outcome, MatchOutcome.DRAW)
+        self.assertEqual(record.plies, 28)
+        self.assertNotEqual(match._match_id, record.match_id)
+        self.assertEqual(match.result.reason, EndReason.ENGINE_ERROR)
 
     def test_repetition_results_are_reported_once_and_engines_reap(self):
         for mode, reason, plies, outcomes in (

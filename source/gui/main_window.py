@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
             promotion_request_callback=self._show_promotion_buttons,
             promotion_clear_callback=self._hide_promotion_buttons,
             debug_log_callback=self.debug_window.append_log,
+            confirm_rematch=self._confirm_rematch,
         )
 
         self._connect_signals()
@@ -234,6 +235,8 @@ class MainWindow(QMainWindow):
         self.status_label.setText(full_text)
         self.status_label.setToolTip(full_text)
         controller = getattr(self, "controller", None)
+        pending = controller is not None and controller.rematch_pending
+        self.interrupt_match_action.setText("指し直しを取り消す" if pending else "対局中断")
         self.interrupt_match_action.setEnabled(controller is not None and controller.can_interrupt_match())
         self.resign_action.setEnabled(controller is not None and controller.human_turn_to_resign() is not None)
 
@@ -370,6 +373,13 @@ class MainWindow(QMainWindow):
         )
         if confirm == QMessageBox.StandardButton.Yes:
             self.controller.resign(turn)
+
+    def _confirm_rematch(self, status, method) -> bool:
+        return QMessageBox.question(
+            self, "指し直しの確認", f"{status}\n{method.value}を開始しますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) == QMessageBox.StandardButton.Yes
 
     def _on_match_clicked(self) -> None:
         if self.match_setting_dialog.exec():

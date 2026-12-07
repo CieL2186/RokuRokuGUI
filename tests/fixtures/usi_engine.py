@@ -54,7 +54,7 @@ for line in sys.stdin:
     elif command.startswith("go "):
         print(f"info string searching {command} pid={os.getpid()}", flush=True)
         print("bestmove K*1f", file=sys.stderr, flush=True)
-        if mode in ("impasse_black", "impasse_white"):
+        if mode in ("impasse_black", "impasse_white", "impasse_white_ignore_quit"):
             print("bestmove " + ("6b5b" if mode == "impasse_black" else "1e2e"), flush=True)
             continue
         if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit", "stop_resign"):
@@ -75,8 +75,8 @@ for line in sys.stdin:
             print("bestmove invalid", flush=True)
             continue
         moves = position.partition(" moves ")[2].split()
-        if mode in ("repetition", "perpetual_check"):
-            if mode == "repetition":
+        if mode in ("repetition", "repetition_ignore_quit", "perpetual_check"):
+            if mode != "perpetual_check":
                 filename, prefix = "nnue-mate-history.json", 16
                 cycle = ("3e2d", "1a2a", "2d3e", "2a1a")
             else:
@@ -106,7 +106,7 @@ for line in sys.stdin:
             if mode == "stop_reply_then_exit":
                 break
             mode = "normal"
-    elif command == "quit" and mode != "ignore_quit":
+    elif command == "quit" and not mode.endswith("ignore_quit"):
         break
 if mode == "ignore_quit":
     time.sleep(10)

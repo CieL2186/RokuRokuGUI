@@ -11,7 +11,7 @@ from source.core.impasse import (
     is_mutual_entry,
     score_impasse,
 )
-from source.controller.end_settings import EndSettings
+from source.controller.end_settings import Adjudication, EndSettings
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_clock import MatchClock
@@ -62,6 +62,7 @@ class MatchResult:
     side: str | None = None
     detail: str = ""
     impasse: ImpasseDecision | None = None
+    adjudication: Adjudication | None = None
 
 
 @dataclass(frozen=True)
@@ -170,13 +171,13 @@ class MatchController:
             elif checkers:
                 self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.MUTUAL_PERPETUAL_CHECK))
             else:
-                self._end_game(MatchResult(MatchOutcome.DRAW, EndReason.REPETITION))
+                self._adjudicate(EndReason.REPETITION, self.end_settings.repetition_adjudication)
             return
 
         plies = self.repetition_history.mutual_entry_plies
         if (self.end_settings.mutual_entry_enabled and plies is not None
                 and plies >= self.end_settings.mutual_entry_plies and not self.position.is_in_check()):
-            self._finish_mutual_entry()
+            self._adjudicate(EndReason.MUTUAL_ENTRY, self.end_settings.mutual_entry_adjudication)
             return
 
         player = self.current_player()
@@ -393,9 +394,15 @@ class MatchController:
         if self.on_game_over is not None:
             self.on_game_over(result.outcome.value)
 
-    def _finish_mutual_entry(self) -> None:
-        if not self.end_settings.impasse_scoring_enabled:
-            self._end_game(MatchResult(MatchOutcome.DRAW, EndReason.MUTUAL_ENTRY))
+    def _adjudicate(self, reason: EndReason, method: Adjudication | None) -> None:
+        if method in (Adjudication.BLACK_LOSES, Adjudication.WHITE_LOSES):
+            loser = "black" if method == Adjudication.BLACK_LOSES else "white"
+            outcome = MatchOutcome.WHITE_WIN if loser == "black" else MatchOutcome.BLACK_WIN
+            self._end_game(MatchResult(outcome, reason, loser, adjudication=method))
+            return
+        legacy_scoring = method is None and reason == EndReason.MUTUAL_ENTRY and self.end_settings.impasse_scoring_enabled
+        if method != Adjudication.IMPASSE and not legacy_scoring:
+            self._end_game(MatchResult(MatchOutcome.DRAW, reason, adjudication=method))
             return
 
         threshold = self.end_settings.impasse_threshold
@@ -405,7 +412,7 @@ class MatchController:
             decision = ImpasseDecision(threshold, invalid_reason=str(exc))
         except Exception as exc:
             self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
-                                       detail=f"相入玉の採点: {exc}"))
+                                       detail=f"持将棋の採点: {exc}"))
             return
 
         outcome = MatchOutcome.DRAW
@@ -413,7 +420,8 @@ class MatchController:
             outcome = MatchOutcome.NO_OUTCOME
         elif decision.loser is not None:
             outcome = MatchOutcome.WHITE_WIN if decision.loser == "black" else MatchOutcome.BLACK_WIN
-        self._end_game(MatchResult(outcome, EndReason.MUTUAL_ENTRY, decision.loser, impasse=decision))
+        self._end_game(MatchResult(outcome, reason, decision.loser, impasse=decision,
+                                   adjudication=method))
 
     def _result_message(self, result: MatchResult) -> str:
         side = self._side_label(result.side) if result.side is not None else ""
@@ -427,16 +435,17 @@ class MatchController:
             return f"{side}に合法手がなく、王手されていないため裁定不能です。"
         if result.reason == EndReason.MUTUAL_PERPETUAL_CHECK:
             return "双方が連続王手のため、千日手の勝敗は裁定不能です。"
-        if result.reason == EndReason.REPETITION:
-            return "千日手。引き分けです。"
-        if result.reason == EndReason.MUTUAL_ENTRY:
+        if result.reason in (EndReason.REPETITION, EndReason.MUTUAL_ENTRY):
+            label = "千日手" if result.reason == EndReason.REPETITION else "相入玉"
             if result.impasse is None:
-                return "相入玉。引き分けです。"
+                if result.outcome == MatchOutcome.DRAW:
+                    return f"{label}。引き分けです。"
+                return f"{label}。{side}負け。{self._side_label(result.outcome.value)}の勝ちです。"
             decision = result.impasse
             if decision.invalid_reason is not None:
-                return f"相入玉。持将棋の裁定不能: {decision.invalid_reason}"
+                return f"{label}。持将棋の裁定不能: {decision.invalid_reason}"
             points = decision.points
-            score = f"相入玉。持将棋（先手{points.black}点・後手{points.white}点、基準{decision.threshold}点）。"
+            score = f"{label}。持将棋（先手{points.black}点・後手{points.white}点、基準{decision.threshold}点）。"
             if result.outcome == MatchOutcome.DRAW:
                 return score + "引き分けです。"
             return score + f"{self._side_label(result.outcome.value)}の勝ちです。"

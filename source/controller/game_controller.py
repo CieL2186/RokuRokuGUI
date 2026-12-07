@@ -12,7 +12,8 @@ from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_controller import GameState, HumanTurn, MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
-from source.controller.end_settings import EndSettings
+from source.controller.end_settings import Adjudication, EndSettings
+from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
@@ -37,6 +38,7 @@ class GameController:
         promotion_request_callback: Callable[[str], None] | None = None,
         promotion_clear_callback: Callable[[], None] | None = None,
         debug_log_callback: Callable[[str], None] | None = None,
+        confirm_rematch: Callable[[str, Adjudication], bool] | None = None,
     ) -> None:
         self._board_widget = board_widget
         self._move_list_widget = move_list_widget
@@ -53,6 +55,13 @@ class GameController:
         self._engines: dict[str, AIPlayer] = {}
         self._awaiting_ready: set[AIPlayer] = set()
         self._after_reap: Callable[[], None] | None = None
+        self._confirm_rematch = confirm_rematch
+        self._pending_rematch: RematchRequest | None = None
+        self._scheduled_rematch: RematchRequest | None = None
+        self._rematch_offered_match_id: int | None = None
+        self._series_id = 0
+        self._automatic_restarts = 0
+        self._finished_matches: list[FinishedMatch] = []
         self._closing = False
         self._status_text = ""
         self._status_before_reap: str | None = None
@@ -73,6 +82,14 @@ class GameController:
     @property
     def position(self) -> Position:
         return self.match_controller.position
+
+    @property
+    def finished_matches(self) -> tuple[FinishedMatch, ...]:
+        return tuple(self._finished_matches)
+
+    @property
+    def rematch_pending(self) -> bool:
+        return self._pending_rematch is not None
 
     def new_game(self, position: Position | None = None) -> None:
         self._request_new_game(self._match_settings, position)
@@ -104,6 +121,7 @@ class GameController:
             settings = deepcopy(settings)
             match_clock = MatchClock(settings)
 
+        self._pending_rematch = None
         self._after_reap = partial(
             self._begin_new_game, settings, position, match_clock=match_clock, end_settings=end_settings,
         )
@@ -115,7 +133,12 @@ class GameController:
     def _begin_new_game(
         self, settings: dict[str, object] | None, position: Position | None, *,
         match_clock: MatchClock | None = None, end_settings: EndSettings = EndSettings(),
+        rematch: bool = False,
     ) -> None:
+        if not rematch:
+            self._series_id += 1
+            self._automatic_restarts = 0
+            self._finished_matches.clear()
         self.clear_human_selection()
 
         if self._move_list_widget is not None and hasattr(self._move_list_widget, "clear_moves"):
@@ -201,6 +224,12 @@ class GameController:
             self.match_controller.submit_ai_error(request, message)
 
     def _on_game_over(self, result: str | None) -> None:
+        match = self.match_controller
+        method = match.result.adjudication if match.result is not None else None
+        if (method is not None and method.restarts and not self._closing
+                and self._after_reap is None and self._rematch_offered_match_id != match._match_id):
+            self._rematch_offered_match_id = match._match_id
+            self._pending_rematch = RematchRequest(self._series_id, match._match_id, method)
         self._awaiting_ready.clear()
         self.clear_human_selection()
         if self._match_settings is not None:
@@ -210,6 +239,9 @@ class GameController:
             self._set_status(f"{self._status_text} AIエンジンを回収中です。")
             for player in self._engines.values():
                 player.shutdown(result)
+        elif self._pending_rematch is not None:
+            self._set_status(self._status_text)
+        self._schedule_rematch()
 
     def _on_engine_idle(self, player: AIPlayer) -> None:
         if self._engines.get(player.side) is player:
@@ -226,6 +258,68 @@ class GameController:
             action()
         elif status is not None:
             self._set_status(status)
+        self._schedule_rematch()
+
+    def _schedule_rematch(self) -> None:
+        request = self._pending_rematch
+        if (self._closing or self._engines or self._after_reap is not None or request is None
+                or request is self._scheduled_rematch):
+            return
+        self._scheduled_rematch = request
+        QTimer.singleShot(0, partial(self._process_rematch, request))
+
+    def _can_start_rematch(self, request: RematchRequest) -> bool:
+        return (not self._closing and not self._engines and self._after_reap is None
+                and self._pending_rematch is request and request.series_id == self._series_id
+                and request.match_id == self.match_controller._match_id
+                and self.match_controller.is_ended())
+
+    def _process_rematch(self, request: RematchRequest) -> None:
+        if self._scheduled_rematch is not request:
+            return
+        try:
+            if not self._can_start_rematch(request):
+                return
+            end = self.match_controller.end_settings
+            if end.automatic_restart and self._automatic_restarts >= end.restart_limit:
+                self._cancel_rematch("自動指し直しの上限に達しました。")
+                return
+            if not end.automatic_restart:
+                confirm = self._confirm_rematch
+                if confirm is None or not confirm(self._status_text, request.method):
+                    if self._can_start_rematch(request):
+                        self._cancel_rematch()
+                    return
+            if self._can_start_rematch(request):
+                self._start_rematch(request)
+        finally:
+            if self._scheduled_rematch is request:
+                self._scheduled_rematch = None
+
+    def _cancel_rematch(self, message: str = "指し直しを取り消しました。") -> None:
+        self._pending_rematch = None
+        match = self.match_controller
+        status = f"{match._result_message(match.result)} {message}"
+        if self._engines:
+            self._status_before_reap = status
+        self._set_status(status)
+
+    def _start_rematch(self, request: RematchRequest) -> None:
+        match = self.match_controller
+        settings = self._match_settings or {}
+        next_settings = swap_player_settings(settings) if request.method == Adjudication.SWAP else settings.copy()
+        next_clock = MatchClock(next_settings)
+        remaining = self.match_clock.snapshot_remaining() if self.match_clock else None
+        self._pending_rematch = None
+        self._finished_matches.append(FinishedMatch(
+            self._series_id, match._match_id, freeze_settings(settings), match.end_settings,
+            tuple(match.position.move_history), match.result,
+            (remaining["black"], remaining["white"]) if remaining is not None else None,
+        ))
+        if match.end_settings.automatic_restart:
+            self._automatic_restarts += 1
+        self._begin_new_game(next_settings, None, match_clock=next_clock,
+                             end_settings=match.end_settings, rematch=True)
 
     def human_turn_to_resign(self) -> HumanTurn | None:
         if self._closing or self._after_reap is not None:
@@ -238,6 +332,8 @@ class GameController:
         return self.match_controller.submit_human_resignation(turn)
 
     def can_interrupt_match(self) -> bool:
+        if self._pending_rematch is not None:
+            return not self._closing
         return (
             self._match_settings is not None
             and not self._closing
@@ -246,7 +342,9 @@ class GameController:
         )
 
     def interrupt_match(self) -> None:
-        if self.can_interrupt_match():
+        if self._pending_rematch is not None and not self._closing:
+            self._cancel_rematch()
+        elif self.can_interrupt_match():
             self.match_controller.interrupt("対局を中断しました。")
 
     def handle_square_clicked(self, square: str) -> None:
@@ -308,6 +406,9 @@ class GameController:
         if self._is_human_vs_ai() and len(history) < 2:
             self._set_status("戻せる自分の手がまだありません。")
             return
+
+        if self._pending_rematch is not None and len(history) >= undo_count:
+            self._pending_rematch = None
 
         if self.match_controller.is_ended() and history:
             self._after_reap = partial(self._resume_after_undo, undo_count)
@@ -407,6 +508,7 @@ class GameController:
     def drain_ai_turns(self) -> bool:
         if not self._closing:
             self._closing = True
+            self._pending_rematch = None
             self._after_reap = None
             self.match_controller.interrupt("GUIを終了しています。")
         return bool(self._engines)

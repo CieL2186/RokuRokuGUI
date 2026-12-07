@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from source.core.move import Move
@@ -17,28 +19,22 @@ def generate_legal_moves_from(
     square: str,
     side_override: str | None = None,
 ) -> list[Move]:
-    piece = position.get_piece_at(square)
-    if piece is None:
-        return []
+    side = position.side_to_move if side_override is None else side_override
+    return list(_iter_legal_moves_from(position, square, side))
 
-    moving_side = get_piece_side(piece)
-    target_side = position.side_to_move if side_override is None else side_override
 
-    if moving_side != target_side:
-        return []
+def _iter_legal_moves_from(position: Position, square: str, side: str) -> Iterator[Move]:
+    for move in generate_pseudo_legal_moves_from(position, square, side):
+        if _is_legal_after_move(position, move, side):
+            yield move
 
-    pseudo_moves = generate_pseudo_legal_moves_from(
-        position=position,
-        square=square,
-        side_override=target_side,
+
+def is_legal_board_move(position: Position, move: Move, side: str) -> bool:
+    return (
+        move.from_square is not None
+        and move in generate_pseudo_legal_moves_from(position, move.from_square, side)
+        and _is_legal_after_move(position, move, side)
     )
-
-    legal_moves: list[Move] = []
-    for move in pseudo_moves:
-        if _is_legal_after_move(position, move, moving_side):
-            legal_moves.append(move)
-
-    return _dedupe_moves(legal_moves)
 
 
 def generate_pseudo_legal_moves_from(
@@ -66,17 +62,22 @@ def generate_pseudo_legal_moves_from(
 
 
 def get_all_legal_moves(position: Position, side: str | None = None) -> list[Move]:
+    """Keep the existing board-move-only API."""
     target_side = position.side_to_move if side is None else side
-    moves: list[Move] = []
+    return list(_iter_legal_board_moves(position, target_side))
 
+
+def _iter_legal_board_moves(position: Position, side: str) -> Iterator[Move]:
     for square, piece in position.board.items():
-        if piece is None:
-            continue
-        if get_piece_side(piece) != target_side:
-            continue
-        moves.extend(generate_legal_moves_from(position, square, side_override=target_side))
+        if piece is not None and get_piece_side(piece) == side:
+            yield from _iter_legal_moves_from(position, square, side)
 
-    return _dedupe_moves(moves)
+
+def iter_legal_battle_moves(position: Position, side: str) -> Iterator[Move]:
+    yield from _iter_legal_board_moves(position, side)
+    for piece, count in position.hands[side].items():
+        if count > 0:
+            yield from _iter_legal_drops(position, piece, side)
 
 
 def find_king_square(position: Position, side: str) -> str | None:
@@ -114,7 +115,7 @@ def is_checkmate(position: Position, side: str) -> bool:
     if not is_in_check(position, side):
         return False
 
-    return len(get_all_legal_moves(position, side)) == 0
+    return next(iter_legal_battle_moves(position, side), None) is None
 
 
 def get_attack_squares_from(position: Position, square: str) -> list[str]:
@@ -270,8 +271,15 @@ def get_drop_error_message(position: Position, move: Move, side: str) -> str | N
     to_square = move.to_square
     drop_piece = move.drop_piece
 
-    if to_square is None or drop_piece is None:
+    if (
+        to_square is None
+        or drop_piece not in ("P", "L", "N", "S", "G", "B", "R")
+        or move.from_square is not None
+        or move.promote
+    ):
         return "打ち駒の情報が不正です。"
+    if position.get_hand_count(side, drop_piece) <= 0:
+        return "持ち駒がありません。"
 
     if to_square not in position.board:
         return "盤外には打てません。"
@@ -308,16 +316,30 @@ def get_drop_error_message(position: Position, move: Move, side: str) -> str | N
 
     # 王手を受けているとき、その打ち駒で王手が解消されるか確認
     board_piece = base_piece if side == "black" else base_piece.lower()
-    old_piece = position.get_piece_at(to_square)
-
-    position.set_piece_at(to_square, board_piece)
-    is_safe = not is_in_check(position, side)
-    position.set_piece_at(to_square, old_piece)
-
-    if not is_safe:
-        return "王手を回避できていません。"
-
+    with _temporary_board_move(position, move, board_piece):
+        if is_in_check(position, side):
+            return "王手を回避できていません。"
+        if base_piece == "P" and _is_pawn_drop_mate(position, to_square, side):
+            return "打ち歩詰めです。"
     return None
+
+
+def _is_pawn_drop_mate(position: Position, pawn_square: str, side: str) -> bool:
+    opponent = "white" if side == "black" else "black"
+    king_square = find_king_square(position, opponent)
+    if king_square is None or king_square not in get_attack_squares_from(position, pawn_square):
+        return False
+
+    # An adjacent pawn check cannot be blocked by a drop.
+    if next(_iter_legal_moves_from(position, king_square, opponent), None) is not None:
+        return False
+    for square, piece in position.board.items():
+        if piece is None or square == king_square or get_piece_side(piece) != opponent:
+            continue
+        for move in generate_pseudo_legal_moves_from(position, square, opponent):
+            if move.to_square == pawn_square and _is_legal_after_move(position, move, opponent):
+                return False
+    return True
 
 
 def has_unpromoted_pawn_on_file(
@@ -329,11 +351,13 @@ def has_unpromoted_pawn_on_file(
     指定した筋に、自分の未成歩があるかを返す。
     成歩は二歩に数えない。
     """
-    own_pawn = "P" if side == "black" else "p"
-
     for rank_char in "abcdef":
         square = f"{file_char}{rank_char}"
-        if position.get_piece_at(square) == own_pawn:
+        piece = position.get_piece_at(square)
+        if (
+            piece is not None and get_piece_side(piece) == side
+            and get_base_piece(piece) == "P" and not is_promoted(piece)
+        ):
             return True
 
     return False
@@ -348,23 +372,15 @@ def get_legal_drop_squares(
     持ち駒 piece を合法に打てるマス一覧を返す。
     GUIのハイライト用。
     """
-    result: list[str] = []
+    return [move.to_square for move in _iter_legal_drops(position, piece, side)]
 
+
+def _iter_legal_drops(position: Position, piece: str, side: str) -> Iterator[Move]:
     for square, board_piece in position.board.items():
-        if board_piece is not None:
-            continue
-
-        move = Move(
-            from_square=None,
-            to_square=square,
-            promote=False,
-            drop_piece=piece,
-        )
-
-        if get_drop_error_message(position, move, side) is None:
-            result.append(square)
-
-    return result
+        if board_piece is None:
+            move = Move(None, square, drop_piece=piece)
+            if get_drop_error_message(position, move, side) is None:
+                yield move
 
 
 def square_to_index(square: str) -> tuple[int, int] | None:
@@ -579,20 +595,28 @@ def _is_legal_after_move(position: Position, move: Move, moving_side: str) -> bo
     moving_piece = position.get_piece_at(from_square)
     captured_piece = position.get_piece_at(to_square)
 
-    if moving_piece is None:
+    if moving_piece is None or (captured_piece is not None and get_base_piece(captured_piece) == "K"):
         return False
-
     moved_piece = promote_piece(moving_piece) if move.promote else moving_piece
+    with _temporary_board_move(position, move, moved_piece):
+        return not is_in_check(position, moving_side)
 
-    position.set_piece_at(from_square, None)
-    position.set_piece_at(to_square, moved_piece)
 
-    safe = not is_in_check(position, moving_side)
-
-    position.set_piece_at(from_square, moving_piece)
-    position.set_piece_at(to_square, captured_piece)
-
-    return safe
+@contextmanager
+def _temporary_board_move(position: Position, move: Move, piece: str) -> Iterator[None]:
+    source = move.from_square
+    destination = move.to_square
+    original_source = position.get_piece_at(source) if source is not None else None
+    original_destination = position.get_piece_at(destination)
+    try:
+        if source is not None:
+            position.set_piece_at(source, None)
+        position.set_piece_at(destination, piece)
+        yield
+    finally:
+        position.set_piece_at(destination, original_destination)
+        if source is not None:
+            position.set_piece_at(source, original_source)
 
 
 def _forward_relative_dirs(side: str, dirs: list[tuple[int, int]]) -> list[tuple[int, int]]:

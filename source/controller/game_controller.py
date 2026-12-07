@@ -560,7 +560,7 @@ class HumanPlayer:
         )
 
         if not self.position.is_legal_move(move):
-            if hasattr(rules, "get_drop_error_message"):
+            if self.position.get_phase() != "配置":
                 side = self.position.get_side_to_move()
                 message = rules.get_drop_error_message(self.position, move, side)
                 self.game_controller._set_status(message or "そのマスには打てません。")
@@ -659,20 +659,7 @@ class HumanPlayer:
         return promoted or normal
 
     def _get_legal_drop_squares(self, side: str, piece: str) -> list[str]:
-        board = self.position.get_board()
-        empty_squares = [square for square, value in board.items() if value is None]
-
-        if self.position.get_phase() == "配置":
-            own_rank = "f" if side == "black" else "a"
-            return [square for square in empty_squares if square.endswith(own_rank)]
-
-        return [
-            square
-            for square in empty_squares
-            if self.position.is_legal_move(
-                Move(from_square=None, to_square=square, drop_piece=piece)
-            )
-        ]
+        return self.position.get_legal_drop_squares(piece, side)
 
     def _is_own_piece(self, piece: str, side: str) -> bool:
         if hasattr(rules, "get_piece_side"):

@@ -91,8 +91,9 @@ class MatchController:
         if self.state != GameState.READY:
             return
 
-        if self.position.is_game_over():
-            self._finish_game()
+        result = self.position.get_game_result()
+        if result is not None:
+            self._finish_game(result)
             return
 
         player = self.current_player()
@@ -173,12 +174,6 @@ class MatchController:
 
         self._notify_position()
 
-        next_side = self.current_side()
-
-        if self.position.is_checkmate(next_side):
-            self._finish_game()
-            return True
-
         self.state = GameState.READY
         self.start_current_turn()
         return True
@@ -248,9 +243,7 @@ class MatchController:
         moves = " ".join(move.to_usi() for move in history)
         return f"position startpos moves {moves}"
 
-    def _finish_game(self) -> None:
-        result = self.position.get_game_result()
-
+    def _finish_game(self, result: str) -> None:
         if result == "black":
             message = "先手の勝ちです。"
         elif result == "white":

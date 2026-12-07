@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from functools import partial
 from threading import Event
 
@@ -12,6 +13,14 @@ from source.core.position import Position
 from source.controller.match_controller import GameState, MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
 from source.engine.ai_worker import AIWorker, EngineSearch
+from source.engine.search_limits import (
+    SEARCH_MODE_LABELS,
+    TIMED_CLOCK_MODES,
+    SearchMode,
+    SearchSettings,
+    build_search_limits,
+    validate_search_settings,
+)
 
 
 class GameController:
@@ -68,21 +77,39 @@ class GameController:
         self._request_new_game(self._match_settings, position)
 
     def new_game_from_settings(self, settings: dict[str, object]) -> None:
-        self._request_new_game(settings.copy(), None)
+        if not isinstance(settings, dict):
+            raise ValueError("対局設定は辞書で指定してください。")
+        self._request_new_game(settings, None)
 
     def _request_new_game(
         self, settings: dict[str, object] | None, position: Position | None,
     ) -> None:
         if self._closing:
             return
-        self._after_reap = partial(self._begin_new_game, settings, position)
+        match_clock = None
+        if settings is not None:
+            settings = settings.copy()
+            time_mode = str(settings.get("time_mode", "none"))
+            for side in ("black", "white"):
+                key = f"{side}_search_settings"
+                if settings.get(f"{side}_player") != "AI":
+                    settings.pop(key, None)
+                elif key in settings:
+                    try:
+                        validate_search_settings(settings[key], time_mode)
+                    except ValueError as exc:
+                        raise ValueError(f"{self._side_text(side)}の探索設定。{exc}") from exc
+            settings = deepcopy(settings)
+            match_clock = MatchClock(settings)
+
+        self._after_reap = partial(self._begin_new_game, settings, position, match_clock=match_clock)
         self.match_controller.interrupt("対局を中断しました。")
         if self._engines:
             self._set_status("AIエンジンを回収中です。回収後に新規対局を開始します。")
         self._continue_after_reap()
 
     def _begin_new_game(
-        self, settings: dict[str, object] | None, position: Position | None,
+        self, settings: dict[str, object] | None, position: Position | None, *, match_clock: MatchClock | None = None,
     ) -> None:
         self.clear_human_selection()
 
@@ -90,7 +117,7 @@ class GameController:
             self._move_list_widget.clear_moves()
 
         self._match_settings = settings
-        self.match_clock = MatchClock(settings) if settings is not None else None
+        self.match_clock = match_clock
         self.match_controller.set_match_clock(self.match_clock)
         self._configure_players()
         self.match_controller.new_game(position, defer_start=True)
@@ -102,12 +129,14 @@ class GameController:
             side="black",
             player_type=str(settings.get("black_player", "Human")),
             engine_path=str(settings.get("black_engine_path", "")),
+            search_settings=settings.get("black_search_settings"),
         )
 
         self.white_player = self._create_player(
             side="white",
             player_type=str(settings.get("white_player", "Human")),
             engine_path=str(settings.get("white_engine_path", "")),
+            search_settings=settings.get("white_search_settings"),
         )
 
         self.match_controller.setup_players(
@@ -115,13 +144,14 @@ class GameController:
             self.white_player,
         )
 
-    def _create_player(self, side: str, player_type: str, engine_path: str):
+    def _create_player(self, side: str, player_type: str, engine_path: str, search_settings: object):
         if player_type == "AI":
+            assert search_settings is None or isinstance(search_settings, SearchSettings)
             return AIPlayer(
                 side=side,
                 engine_path=engine_path,
                 debug_log_callback=self._debug_log,
-                go_option_provider=self._get_go_option,
+                search_settings=search_settings,
             )
         return HumanPlayer(side, self)
 
@@ -160,7 +190,6 @@ class GameController:
     def _on_engine_failure(self, player: AIPlayer, request: SearchRequest | None, message: str) -> None:
         if self._engines.get(player.side) is not player or self.match_controller.is_ended():
             return
-        self._debug_log(f"[{player.side}] AIエラー: {message}")
         if request is None:
             self.match_controller.engine_failed(player.side, message)
         else:
@@ -169,6 +198,8 @@ class GameController:
     def _on_game_over(self, result: str | None) -> None:
         self._awaiting_ready.clear()
         self.clear_human_selection()
+        if self._match_settings is not None:
+            self._debug_log(f"[対局終了] {self._status_text}")
         if self._engines:
             self._status_before_reap = self._status_text
             self._set_status(f"{self._status_text} AIエンジンを回収中です。")
@@ -191,11 +222,17 @@ class GameController:
         elif status is not None:
             self._set_status(status)
 
+    def can_interrupt_match(self) -> bool:
+        return (
+            self._match_settings is not None
+            and not self._closing
+            and self._after_reap is None
+            and not self.match_controller.is_ended()
+        )
+
     def interrupt_match(self) -> None:
-        self._after_reap = None
-        self.match_controller.interrupt("対局を中断しました。")
-        if self._status_before_reap is not None:
-            self._set_status(f"{self._status_before_reap} AIエンジンを回収中です。")
+        if self.can_interrupt_match():
+            self.match_controller.interrupt("対局を中断しました。")
 
     def handle_square_clicked(self, square: str) -> None:
         if self.match_controller.state != GameState.WAIT_HUMAN:
@@ -316,45 +353,6 @@ class GameController:
             self._debug_log_callback(text)
         else:
             print(text)
-
-    def _build_go_option(self, settings: dict[str, object]) -> str:
-        time_mode = str(settings.get("time_mode", "none"))
-
-        if time_mode == "main_time":
-            hour = int(settings.get("main_time_hour", 0))
-            minute = int(settings.get("main_time_min", 10))
-            byoyomi_sec = int(settings.get("byoyomi_sec", 10))
-
-            main_ms = (hour * 60 + minute) * 60 * 1000
-            byoyomi_ms = max(byoyomi_sec * 1000, 0)
-
-            # 持ち時間0分・秒読み0秒だと危ないので最低1秒は渡す
-            if main_ms <= 0 and byoyomi_ms <= 0:
-                byoyomi_ms = 1000
-
-            return f"btime {main_ms} wtime {main_ms} byoyomi {byoyomi_ms}"
-
-        if time_mode == "byoyomi":
-            byoyomi_sec = int(settings.get("byoyomi_sec", 1))
-            byoyomi_ms = max(byoyomi_sec * 1000, 1000)
-
-            return f"btime 0 wtime 0 byoyomi {byoyomi_ms}"
-
-        if time_mode == "increment":
-            increment_sec = int(settings.get("increment_sec", 1))
-            increment_ms = max(increment_sec * 1000, 1000)
-
-            return f"btime 0 wtime 0 binc {increment_ms} winc {increment_ms}"
-
-        # 秒読みも加算もなし
-        # 今はAIが無限に考え続けるのを避けるため、仮で1秒思考にする
-        return "btime 0 wtime 0 byoyomi 1000"
-    
-    def _get_go_option(self) -> str:
-        if self.match_clock is None:
-            return "btime 1000 wtime 1000 byoyomi 1000"
-
-        return self.match_clock.make_go_option()
 
     def _notify_hand_selection(self, side: str | None, piece: str | None) -> None:
         if self._hand_selection_callback is not None:
@@ -707,13 +705,14 @@ class AIPlayer(QObject):
         side: str,
         engine_path: str,
         debug_log_callback: Callable[[str], None] | None = None,
-        go_option_provider: Callable[[], str] | None = None,
+        *,
+        search_settings: SearchSettings | None = None,
     ) -> None:
         super().__init__()
         self.side = side
         self.engine_path = engine_path
         self.debug_log_callback = debug_log_callback
-        self.go_option_provider = go_option_provider
+        self.search_settings = search_settings
         self.match_controller: MatchController | None = None
 
         self._thread: QThread | None = None
@@ -739,19 +738,32 @@ class AIPlayer(QObject):
             return
 
         position_command = self.match_controller.get_position_command()
-
-        go_option = (
-            self.go_option_provider()
-            if self.go_option_provider is not None
-            else "btime 1000 wtime 1000 byoyomi 1000"
+        go_command, timeout_ms, fallback_reason = build_search_limits(
+            self.match_controller.match_clock, request.side, self.search_settings,
         )
-
-        self._on_debug_log(f"[{self.side}] go option: {go_option}")
-        self._search_requested.emit(EngineSearch(request, position_command))
+        if self.match_controller.check_timeout():
+            return
+        if fallback_reason is not None:
+            self._on_debug_log(f"[{self.side}] {fallback_reason}")
+        self._search_requested.emit(EngineSearch(
+            request, position_command, go_command=go_command, response_timeout_ms=timeout_ms,
+        ))
 
     def start_engine(self) -> None:
         if self.is_busy or self._closing.is_set():
             return
+        if self.search_settings is None:
+            clock = self.match_controller.match_clock if self.match_controller is not None else None
+            description = (
+                "対局時計に従う" if clock is not None and clock.time_mode in TIMED_CLOCK_MODES else "固定探索深さ 1"
+            ) + "（設定省略時の既定値）"
+        else:
+            settings = self.search_settings
+            description = SEARCH_MODE_LABELS[settings.mode]
+            if settings.value is not None:
+                unit = "ms" if settings.mode == SearchMode.MOVETIME else ""
+                description += f" {settings.value}{unit}"
+        self._on_debug_log(f"[{self.side}] 探索設定: {description}")
         self._thread = QThread(self)
         self._worker = AIWorker(
             side=self.side,

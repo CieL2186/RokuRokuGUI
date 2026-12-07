@@ -158,8 +158,7 @@ class MatchController:
         clock_snapshot = None
         clock_result = None
         if self.match_clock is not None:
-            if self.match_clock.time_mode != "none":
-                clock_snapshot = self.match_clock.remaining_ms.copy()
+            clock_snapshot = self.match_clock.snapshot_remaining()
             clock_result = self.match_clock.finish_turn(moving_side)
 
         if clock_result is not None and clock_result.timed_out:
@@ -204,6 +203,7 @@ class MatchController:
 
         undone_count = 0
         was_ended = self.is_ended()
+        oldest_snapshot = None
 
         for _ in range(count):
             if not self.position.undo_move():
@@ -212,8 +212,8 @@ class MatchController:
             undone_count += 1
             if self._clock_history:
                 clock_snapshot = self._clock_history.pop()
-                if was_ended and self.match_clock is not None and clock_snapshot is not None:
-                    self.match_clock.remaining_ms.update(clock_snapshot)
+                if clock_snapshot is not None:
+                    oldest_snapshot = clock_snapshot
 
         if undone_count <= 0:
             self._set_status("これ以上戻せません。")
@@ -221,7 +221,10 @@ class MatchController:
 
         self._active_search = None
         if self.match_clock is not None:
-            self.match_clock.stop_current_turn()
+            if oldest_snapshot is None:
+                self.match_clock.stop_current_turn()
+            else:
+                self.match_clock.restore_remaining(oldest_snapshot)
         if was_ended:
             self._match_id += 1
         self.state = GameState.PREPARING if defer_start else GameState.READY
@@ -297,6 +300,8 @@ class MatchController:
         return True
 
     def _finish_timeout(self, loser: str) -> None:
+        if self.match_clock is not None:
+            self.match_clock.mark_timeout(loser)
         winner = "white" if loser == "black" else "black"
         self._end_game(
             winner,

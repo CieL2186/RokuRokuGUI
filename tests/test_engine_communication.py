@@ -22,6 +22,7 @@ from source.engine.ai_worker import AIWorker, EngineSearch, EngineState, EngineT
 from source.engine.search_limits import SearchMode, SearchSettings
 from source.engine.usi_process import USIProcess
 from source.gui.main_window import MainWindow
+from test_impasse import contested_position
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "usi_engine.py"
@@ -313,7 +314,8 @@ class EngineCommunicationTest(unittest.TestCase):
                 self.assertFalse(window.controller.white_player.is_busy)
                 self.assertEqual(window.controller.position.get_move_history(), moves_at_close)
 
-    def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, stop_ms=1000, **settings):
+    def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, stop_ms=1000,
+                        position=None, **settings):
         window = MainWindow()
         window.show()
         controller = window.controller
@@ -333,13 +335,17 @@ class EngineCommunicationTest(unittest.TestCase):
         factory = patch("source.controller.game_controller.AIWorker", worker_factory)
         factory.start()
         self.addCleanup(factory.stop)
-        controller.new_game_from_settings({
+        match_settings = {
             "black_player": "AI" if black else "Human",
             "white_player": "AI" if white else "Human",
             "black_engine_path": PYTHON,
             "white_engine_path": PYTHON,
             **settings,
-        })
+        }
+        if position is None:
+            controller.new_game_from_settings(match_settings)
+        else:
+            controller._request_new_game(match_settings, position)
         return window, controller, logs
 
     def release_file(self):
@@ -976,6 +982,75 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertIsNot(controller._engines["black"], old_player)
         self.assertFalse(old_player.is_busy)
         self.assertEqual(logs.count("[black] > gameover lose"), 1)
+
+    def test_mutual_entry_notifies_outcomes_and_reaps(self):
+        for pawns, outcomes in ((4, ("lose", "win")), (6, ("draw", "draw")),
+                                (8, ("win", "lose")), (None, (None, None))):
+            with self.subTest(pawns=pawns):
+                position = contested_position(pawns if pawns is not None else 6)
+                if pawns is None:
+                    position.hands["black"].update(P=7, G=0)
+                _, controller, logs = self.start_gui_match(
+                    "impasse_black", "impasse_white", position=position, time_mode="none",
+                    mutual_entry_enabled=True, mutual_entry_plies=2, impasse_scoring_enabled=True,
+                )
+                match = controller.match_controller
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(match.result.reason, EndReason.MUTUAL_ENTRY)
+                self.assertEqual(len(position.move_history), 2)
+                self.assertIsNone(match.match_clock.current_side)
+                self.assertEqual(sum(" > go " in line for line in logs), 2)
+                for side, outcome in zip(("black", "white"), outcomes):
+                    notices = [line for line in logs if line.startswith(f"[{side}] > gameover ")]
+                    self.assertEqual(notices, [] if outcome is None else [f"[{side}] > gameover {outcome}"])
+                    self.assertEqual(logs.count(f"[{side}] > quit"), 1)
+
+    def test_mutual_entry_two_ply_undo_restores_clock_and_end_settings(self):
+        position = contested_position()
+        _, controller, _ = self.start_gui_match(
+            None, "impasse_white", position=position, time_mode="increment",
+            black_main_time_min=1, white_main_time_min=1,
+            black_increment_ms=100, white_increment_ms=100, lose_on_time=True,
+            mutual_entry_enabled=True, mutual_entry_plies=2, impasse_scoring_enabled=True,
+        )
+        match = controller.match_controller
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        old_engine = controller._engines["white"]
+        settings = match.end_settings
+        baseline = (position.get_board(), position.get_hands(), match.match_clock.snapshot_remaining())
+        self.assertTrue(match.submit_move(Move("6b", "5b")))
+        self.wait_until(lambda: match.is_ended() and not controller._engines)
+        before_id = match._match_id
+        controller.undo_move()
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN and match._match_id > before_id)
+        self.assertEqual((position.get_board(), position.get_hands(), match.match_clock.snapshot_remaining()),
+                         baseline)
+        self.assertIs(match.end_settings, settings)
+        self.assertEqual(match.repetition_history.mutual_entry_plies, 0)
+        self.assertEqual(match.repetition_history.occurrences(position.repetition_key()), (0,))
+        self.assertIsNot(controller._engines["white"], old_engine)
+        self.assertTrue(match.submit_move(Move("6b", "5b")))
+        self.wait_until(lambda: match.is_ended() and not controller._engines)
+        self.assertEqual(match.result.reason, EndReason.MUTUAL_ENTRY)
+
+    def test_invalid_end_settings_and_copy_during_reap(self):
+        _, controller, logs = self.start_gui_match("hold", None, time_mode="none")
+        match = controller.match_controller
+        self.wait_until(lambda: any("> go " in line for line in logs))
+        old_id = match._match_id
+        request = match._active_search
+        with self.assertRaises(ValueError):
+            controller.new_game_from_settings({"impasse_threshold": True})
+        self.assertEqual(match._match_id, old_id)
+        self.assertEqual(match._active_search, request)
+        self.assertIsNone(match.result)
+        settings = {"mutual_entry_enabled": True, "mutual_entry_plies": 5}
+        controller.new_game_from_settings(settings)
+        settings["mutual_entry_plies"] = 1000
+        self.wait_until(lambda: match._match_id != old_id and match.state == GameState.WAIT_HUMAN)
+        self.assertEqual(match.end_settings.mutual_entry_plies, 5)
+        controller.new_game_from_settings({})
+        self.assertFalse(match.end_settings.mutual_entry_enabled)
 
     def test_repetition_results_are_reported_once_and_engines_reap(self):
         for mode, reason, plies, outcomes in (

@@ -4,6 +4,14 @@ from enum import Enum
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from source.core.impasse import (
+    ImpasseDecision,
+    InvalidImpassePosition,
+    adjudicate_impasse,
+    is_mutual_entry,
+    score_impasse,
+)
+from source.controller.end_settings import EndSettings
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_clock import MatchClock
@@ -44,6 +52,7 @@ class EndReason(Enum):
     REPETITION = "repetition"
     PERPETUAL_CHECK = "perpetual_check"
     MUTUAL_PERPETUAL_CHECK = "mutual_perpetual_check"
+    MUTUAL_ENTRY = "mutual_entry"
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,7 @@ class MatchResult:
     reason: EndReason
     side: str | None = None
     detail: str = ""
+    impasse: ImpasseDecision | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +97,7 @@ class MatchController:
         self._active_search: SearchRequest | None = None
         self._clock_history: list[dict[str, int] | None] = []
         self.repetition_history = RepetitionHistory()
+        self.end_settings = EndSettings()
 
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None
@@ -96,9 +107,13 @@ class MatchController:
         self.black_player.set_match_controller(self)
         self.white_player.set_match_controller(self)
 
-    def new_game(self, position: Position | None = None, *, defer_start: bool = False) -> None:
+    def new_game(
+        self, position: Position | None = None, *, defer_start: bool = False,
+        end_settings: EndSettings = EndSettings(),
+    ) -> None:
         self._match_id += 1
         self.result = None
+        self.end_settings = end_settings
         self._active_search = None
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
@@ -156,6 +171,12 @@ class MatchController:
                 self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.MUTUAL_PERPETUAL_CHECK))
             else:
                 self._end_game(MatchResult(MatchOutcome.DRAW, EndReason.REPETITION))
+            return
+
+        plies = self.repetition_history.mutual_entry_plies
+        if (self.end_settings.mutual_entry_enabled and plies is not None
+                and plies >= self.end_settings.mutual_entry_plies and not self.position.is_in_check()):
+            self._finish_mutual_entry()
             return
 
         player = self.current_player()
@@ -262,9 +283,13 @@ class MatchController:
         self._clock_history.append(clock_snapshot)
         if self.position.phase == "対局":
             if self.repetition_history:
+                previous = self.repetition_history.mutual_entry_plies
+                plies = None
+                if is_mutual_entry(self.position):
+                    plies = 0 if previous is None else previous + 1
                 self.repetition_history.append(RepetitionEntry(
                     len(self.position.move_history), self.position.repetition_key(),
-                    moving_side, self.position.is_in_check(),
+                    moving_side, self.position.is_in_check(), mutual_entry_plies=plies,
                 ))
             else:
                 self._seed_repetition_history()
@@ -284,6 +309,7 @@ class MatchController:
         if self.position.phase == "対局" and not self.repetition_history:
             self.repetition_history.append(RepetitionEntry(
                 len(self.position.move_history), self.position.repetition_key(),
+                mutual_entry_plies=0 if is_mutual_entry(self.position) else None,
             ))
         
     def undo_move(self) -> bool:
@@ -367,6 +393,28 @@ class MatchController:
         if self.on_game_over is not None:
             self.on_game_over(result.outcome.value)
 
+    def _finish_mutual_entry(self) -> None:
+        if not self.end_settings.impasse_scoring_enabled:
+            self._end_game(MatchResult(MatchOutcome.DRAW, EndReason.MUTUAL_ENTRY))
+            return
+
+        threshold = self.end_settings.impasse_threshold
+        try:
+            decision = adjudicate_impasse(score_impasse(self.position), threshold)
+        except InvalidImpassePosition as exc:
+            decision = ImpasseDecision(threshold, invalid_reason=str(exc))
+        except Exception as exc:
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
+                                       detail=f"相入玉の採点: {exc}"))
+            return
+
+        outcome = MatchOutcome.DRAW
+        if decision.invalid_reason is not None:
+            outcome = MatchOutcome.NO_OUTCOME
+        elif decision.loser is not None:
+            outcome = MatchOutcome.WHITE_WIN if decision.loser == "black" else MatchOutcome.BLACK_WIN
+        self._end_game(MatchResult(outcome, EndReason.MUTUAL_ENTRY, decision.loser, impasse=decision))
+
     def _result_message(self, result: MatchResult) -> str:
         side = self._side_label(result.side) if result.side is not None else ""
         if result.reason == EndReason.INTERRUPTED:
@@ -381,6 +429,17 @@ class MatchController:
             return "双方が連続王手のため、千日手の勝敗は裁定不能です。"
         if result.reason == EndReason.REPETITION:
             return "千日手。引き分けです。"
+        if result.reason == EndReason.MUTUAL_ENTRY:
+            if result.impasse is None:
+                return "相入玉。引き分けです。"
+            decision = result.impasse
+            if decision.invalid_reason is not None:
+                return f"相入玉。持将棋の裁定不能: {decision.invalid_reason}"
+            points = decision.points
+            score = f"相入玉。持将棋（先手{points.black}点・後手{points.white}点、基準{decision.threshold}点）。"
+            if result.outcome == MatchOutcome.DRAW:
+                return score + "引き分けです。"
+            return score + f"{self._side_label(result.outcome.value)}の勝ちです。"
         if result.outcome == MatchOutcome.DRAW:
             return "引き分けです。"
         winner = self._side_label(result.outcome.value)

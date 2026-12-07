@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from source.core.position import PositionKey
 
@@ -11,6 +11,7 @@ class RepetitionEntry:
     key: PositionKey
     mover: str | None = None
     gave_check: bool = False
+    mutual_entry_plies: int | None = field(default=None, compare=False)
 
 
 class RepetitionHistory:
@@ -22,6 +23,10 @@ class RepetitionHistory:
 
     def __len__(self) -> int:
         return len(self._entries)
+
+    @property
+    def mutual_entry_plies(self) -> int | None:
+        return self._entries[-1].mutual_entry_plies if self._entries else None
 
     def append(self, entry: RepetitionEntry) -> None:
         self._occurrences.setdefault(entry.key, []).append(len(self._entries))

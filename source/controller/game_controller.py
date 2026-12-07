@@ -12,6 +12,7 @@ from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_controller import GameState, HumanTurn, MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
+from source.controller.end_settings import EndSettings
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
@@ -86,6 +87,7 @@ class GameController:
     ) -> None:
         if self._closing:
             return
+        end_settings = EndSettings.from_mapping(settings or {})
         match_clock = None
         if settings is not None:
             settings = settings.copy()
@@ -102,14 +104,17 @@ class GameController:
             settings = deepcopy(settings)
             match_clock = MatchClock(settings)
 
-        self._after_reap = partial(self._begin_new_game, settings, position, match_clock=match_clock)
+        self._after_reap = partial(
+            self._begin_new_game, settings, position, match_clock=match_clock, end_settings=end_settings,
+        )
         self.match_controller.interrupt("対局を中断しました。")
         if self._engines:
             self._set_status("AIエンジンを回収中です。回収後に新規対局を開始します。")
         self._continue_after_reap()
 
     def _begin_new_game(
-        self, settings: dict[str, object] | None, position: Position | None, *, match_clock: MatchClock | None = None,
+        self, settings: dict[str, object] | None, position: Position | None, *,
+        match_clock: MatchClock | None = None, end_settings: EndSettings = EndSettings(),
     ) -> None:
         self.clear_human_selection()
 
@@ -120,7 +125,7 @@ class GameController:
         self.match_clock = match_clock
         self.match_controller.set_match_clock(self.match_clock)
         self._configure_players()
-        self.match_controller.new_game(position, defer_start=True)
+        self.match_controller.new_game(position, defer_start=True, end_settings=end_settings)
         self._start_engines()
 
     def _configure_players(self) -> None:

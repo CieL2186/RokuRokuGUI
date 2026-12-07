@@ -54,6 +54,9 @@ for line in sys.stdin:
     elif command.startswith("go "):
         print(f"info string searching {command} pid={os.getpid()}", flush=True)
         print("bestmove K*1f", file=sys.stderr, flush=True)
+        if mode in ("impasse_black", "impasse_white"):
+            print("bestmove " + ("6b5b" if mode == "impasse_black" else "1e2e"), flush=True)
+            continue
         if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit", "stop_resign"):
             continue
         if mode in ("resign", "resign_exit", "gated_resign_exit", "win", "out_of_board", "illegal"):

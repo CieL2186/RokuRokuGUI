@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from source.controller.game_controller import HumanPlayer
 from source.controller.match_clock import MatchClock
-from source.controller.match_controller import MatchController
+from source.controller.match_controller import EndReason, MatchController, MatchOutcome
 from source.core import rules
 from source.core.position import Position
 from source.engine.usi_parser import move_from_usi
@@ -109,22 +109,27 @@ class LegalMovesTest(unittest.TestCase):
         self.assertFalse(position.is_checkmate())
         self.assertIsNone(position.get_game_result())
         match = match_for(position)
-        self.assertFalse(match.is_ended())
+        self.assertTrue(match.is_ended())
+        self.assertEqual(match.result.reason, EndReason.NO_LEGAL_MOVE)
+        self.assertEqual(match.result.outcome, MatchOutcome.NO_OUTCOME)
         position.side_to_move = "black"
         self.assertTrue(position.has_any_legal_moves())
         self.assertFalse(position.has_any_legal_moves("white"))
         self.assertFalse(position.is_stalemate())
         self.assertIsNone(position.get_game_result())
 
-    def test_play_reaches_stalemate_without_automatic_adjudication(self):
+    def test_play_reaches_stalemate_without_awarding_a_win_or_draw(self):
         position = battle({"1a": "k", "6f": "K", "2c": "G", "4c": "B"})
         match = match_for(position)
         match.on_game_over = Mock()
         self.assertTrue(match.submit_move(move_from_usi("4c3b")))
         self.assertTrue(position.is_stalemate())
-        self.assertFalse(match.is_ended())
-        self.assertEqual(match.match_clock.current_side, "white")
-        match.on_game_over.assert_not_called()
+        self.assertTrue(match.is_ended())
+        self.assertEqual(match.result.reason, EndReason.NO_LEGAL_MOVE)
+        self.assertEqual(match.result.side, "white")
+        self.assertEqual(match.result.outcome, MatchOutcome.NO_OUTCOME)
+        self.assertIsNone(match.match_clock.current_side)
+        match.on_game_over.assert_called_once_with(None)
 
     def test_first_legal_board_reply_stops_before_trying_a_drop(self):
         position = battle({"1f": "K", "1a": "r", "6a": "k"}, black_hand={"L": 1})
@@ -207,6 +212,8 @@ class PawnDropMateTest(unittest.TestCase):
         before = deepcopy(vars(position))
         self.assertFalse(match.submit_ai_move(match._active_search, self.drop))
         self.assertTrue(match.is_ended())
+        self.assertEqual(match.result.reason, EndReason.ILLEGAL_MOVE)
+        self.assertEqual(match.result.outcome, MatchOutcome.WHITE_WIN)
         self.assertEqual(vars(position), before)
 
     def test_white_pawn_drop_mate(self):

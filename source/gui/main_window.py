@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -103,6 +104,9 @@ class MainWindow(QMainWindow):
 
         self.interrupt_match_action = menu_bar.addAction("対局中断")
         self.interrupt_match_action.setEnabled(False)
+        self.resign_action = menu_bar.addAction("投了…")
+        self.resign_action.setEnabled(False)
+        self.resign_action.triggered.connect(self._on_resign_clicked)
 
         view_menu = menu_bar.addMenu("表示(&V)")
 
@@ -231,6 +235,7 @@ class MainWindow(QMainWindow):
         self.status_label.setToolTip(full_text)
         controller = getattr(self, "controller", None)
         self.interrupt_match_action.setEnabled(controller is not None and controller.can_interrupt_match())
+        self.resign_action.setEnabled(controller is not None and controller.human_turn_to_resign() is not None)
 
     def _set_turn(self, text: str) -> None:
         self.turn_label.setText(text)
@@ -352,6 +357,19 @@ class MainWindow(QMainWindow):
     # =========================
     # 対局ウィンドウUI
     # =========================
+
+    def _on_resign_clicked(self) -> None:
+        turn = self.controller.human_turn_to_resign()
+        if turn is None:
+            return
+        side = "先手" if turn.side == "black" else "後手"
+        confirm = QMessageBox.question(
+            self, "投了の確認", f"{side}が投了しますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if confirm == QMessageBox.StandardButton.Yes:
+            self.controller.resign(turn)
 
     def _on_match_clicked(self) -> None:
         if self.match_setting_dialog.exec():

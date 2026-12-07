@@ -53,7 +53,15 @@ for line in sys.stdin:
     elif command.startswith("go "):
         print(f"info string searching {command} pid={os.getpid()}", flush=True)
         print("bestmove K*1f", file=sys.stderr, flush=True)
-        if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit"):
+        if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit", "stop_resign"):
+            continue
+        if mode in ("resign", "resign_exit", "gated_resign_exit", "win", "out_of_board", "illegal"):
+            if mode == "gated_resign_exit":
+                wait_for_release()
+            reply = {"win": "win", "out_of_board": "1g1f", "illegal": "P*1f"}.get(mode, "resign")
+            print(f"bestmove {reply}", flush=True)
+            if mode in ("resign_exit", "gated_resign_exit"):
+                os._exit(7)
             continue
         if mode in ("gated_move", "gated_exit"):
             wait_for_release()
@@ -63,6 +71,9 @@ for line in sys.stdin:
             print("bestmove invalid", flush=True)
             continue
         moves = position.partition(" moves ")[2].split()
+        if mode == "resign_after_two" and len(moves) >= 2:
+            print("bestmove resign", flush=True)
+            continue
         next_move = ("K*6f", "K*6a", "G*5f", "G*5a", "S*4f", "S*4a")
         print("info depth 1\r\nbest", end="", flush=True)
         time.sleep(0.015)
@@ -71,6 +82,8 @@ for line in sys.stdin:
         if mode == "move_then_exit":
             break
     elif command == "stop":
+        if mode == "stop_resign":
+            print("bestmove resign", flush=True)
         if mode in ("hold", "no_search", "stop_reply_then_exit"):
             time.sleep(0.015)
             print("bestmove K*1f", flush=True)

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer
 from source.controller.match_clock import MatchClock
-from source.controller.match_controller import GameState, MatchController, SearchRequest
+from source.controller.match_controller import EndReason, GameState, MatchController, MatchOutcome, SearchRequest
 from source.core.move import Move
 from source.core.position import Position
 from source.engine.ai_worker import AIWorker, EngineSearch, EngineState, EngineTimeouts
@@ -842,6 +842,140 @@ class EngineCommunicationTest(unittest.TestCase):
         finally:
             window.close()
             self.wait_until(lambda: not window.isVisible())
+
+    def test_resign_notifies_each_engine_and_reaps_once(self):
+        for loser in ("black", "white"):
+            with self.subTest(loser=loser):
+                black, white = ("resign", "normal") if loser == "black" else ("normal", "resign")
+                window, controller, logs = self.start_gui_match(black, white, time_mode="none")
+                match = controller.match_controller
+                self.assertFalse(window.resign_action.isEnabled())
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+                self.assertEqual(match.result.side, loser)
+                self.assertEqual(len(match.position.get_move_history()), int(loser == "white"))
+                for side in ("black", "white"):
+                    outcome = "lose" if side == loser else "win"
+                    self.assertEqual(logs.count(f"[{side}] > gameover {outcome}"), 1)
+                    self.assertEqual(logs.count(f"[{side}] > quit"), 1)
+
+    def test_resignation_followed_by_process_exit_keeps_result(self):
+        _, controller, logs = self.start_gui_match("resign_exit", None, time_mode="none")
+        match = controller.match_controller
+        self.wait_until(lambda: match.is_ended() and not controller._engines)
+        self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+        self.assertEqual(match.result.outcome, MatchOutcome.WHITE_WIN)
+        self.assertTrue(any("gameover 未送信" in line or line == "[black] > gameover lose" for line in logs))
+        self.assertEqual(sum(line.startswith("[対局終了]") for line in logs), 1)
+
+    def test_exit_before_gui_delivery_records_unsent_gameover(self):
+        release = self.release_file()
+        finished = Event()
+        finish = AIWorker._finish
+
+        def observe_finish(worker):
+            finish(worker)
+            finished.set()
+
+        with patch.object(AIWorker, "_finish", observe_finish):
+            _, controller, logs = self.start_gui_match("gated_resign_exit", None, release=release, time_mode="none")
+            match = controller.match_controller
+            self.wait_until(lambda: match.state == GameState.WAIT_AI)
+            release.touch()
+            self.assertTrue(finished.wait(4))
+            self.assertIsNone(match.result)
+            self.wait_until(lambda: match.is_ended() and not controller._engines)
+        self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+        self.assertTrue(any("gameover 未送信" in line for line in logs))
+        self.assertNotIn("[black] > gameover lose", logs)
+
+    def test_gui_clock_expires_before_queued_resignation_is_delivered(self):
+        gui_time = Mock(return_value=0.0)
+        published = Event()
+        allow_response = Event()
+        handle_bestmove = AIWorker._on_bestmove
+
+        def observe_bestmove(worker, text):
+            if text == "resign":
+                allow_response.wait(4)
+            handle_bestmove(worker, text)
+            if text == "resign":
+                published.set()
+
+        with (patch.object(AIWorker, "_on_bestmove", observe_bestmove),
+              patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
+            window, controller, logs = self.start_gui_match(
+                "resign", None, time_mode="byoyomi", lose_on_time=True, black_byoyomi_ms=100,
+            )
+            window.clock_timer.stop()
+            match = controller.match_controller
+            self.wait_until(lambda: match.state == GameState.WAIT_AI)
+            allow_response.set()
+            self.assertTrue(published.wait(3))
+            gui_time.return_value = 0.101
+            self.wait_until(lambda: match.is_ended() and not controller._engines)
+            self.assertEqual(match.result.reason, EndReason.TIMEOUT)
+            self.assertEqual(logs.count("[black] > gameover lose"), 1)
+            self.assertEqual(len(match.position.get_move_history()), 0)
+
+    def test_stop_resignation_does_not_replace_ending(self):
+        for operation in ("interrupt", "new", "close"):
+            with self.subTest(operation=operation):
+                window, controller, logs = self.start_gui_match("stop_resign", None, time_mode="none")
+                match = controller.match_controller
+                self.wait_until(lambda: any("> go " in line for line in logs))
+                if operation == "interrupt":
+                    controller.interrupt_match()
+                elif operation == "new":
+                    controller.new_game_from_settings({"time_mode": "none"})
+                else:
+                    window.close()
+                self.wait_until(lambda: not controller._engines)
+                if operation == "new":
+                    self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+                    self.assertIsNone(match.result)
+                else:
+                    self.assertEqual(match.result.reason, EndReason.INTERRUPTED)
+                self.assertEqual(len(match.position.get_move_history()), 0)
+                self.assertTrue(any("< bestmove resign" in line for line in logs))
+                self.assertFalse(any("> gameover " in line for line in logs))
+
+    def test_legal_format_and_technical_errors_have_different_outcomes(self):
+        for mode in ("illegal", "out_of_board", "win"):
+            with self.subTest(mode=mode):
+                _, controller, logs = self.start_gui_match(mode, "normal", time_mode="none")
+                match = controller.match_controller
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(len(match.position.get_move_history()), 0)
+                if mode == "illegal":
+                    self.assertEqual(match.result.reason, EndReason.ILLEGAL_MOVE)
+                    self.assertEqual(match.result.outcome, MatchOutcome.WHITE_WIN)
+                    self.assertEqual(logs.count("[black] > gameover lose"), 1)
+                    self.assertEqual(logs.count("[white] > gameover win"), 1)
+                else:
+                    self.assertEqual(match.result.reason, EndReason.ENGINE_ERROR)
+                    self.assertEqual(match.result.outcome, MatchOutcome.NO_OUTCOME)
+                    self.assertFalse(any("> gameover " in line for line in logs))
+
+    def test_undo_after_ai_resignation_starts_new_engine(self):
+        window, controller, logs = self.start_gui_match("resign_after_two", None, time_mode="none")
+        match = controller.match_controller
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.assertTrue(window.resign_action.isEnabled())
+        old_player = controller._engines["black"]
+        before_id = match._match_id
+        self.assertTrue(match.submit_move(Move(None, "6a", drop_piece="K")))
+        self.assertFalse(window.resign_action.isEnabled())
+        self.wait_until(lambda: match.is_ended())
+        self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+        self.assertEqual(len(match.position.get_move_history()), 2)
+        controller.undo_move()
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN and match._match_id != before_id)
+        self.assertIsNone(match.result)
+        self.assertEqual(len(match.position.get_move_history()), 1)
+        self.assertIsNot(controller._engines["black"], old_player)
+        self.assertFalse(old_player.is_busy)
+        self.assertEqual(logs.count("[black] > gameover lose"), 1)
 
     def test_normal_termination_notifies_winner_and_loser_once(self):
         for loser, expected_moves in (("white", 1), ("black", 2)):

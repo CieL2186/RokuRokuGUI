@@ -21,6 +21,19 @@ class USIResponse:
     text: str
 
 
+class BestMoveKind(Enum):
+    MOVE = "move"
+    RESIGN = "resign"
+    WIN = "win"
+    INVALID = "invalid"
+
+
+@dataclass(frozen=True)
+class BestMoveResponse:
+    kind: BestMoveKind
+    move: Move | None = None
+
+
 class USIParser:
     @staticmethod
     def parse(line: str) -> USIResponse:
@@ -32,6 +45,23 @@ class USIParser:
         except ValueError:
             kind = ResponseKind.OTHER
         return USIResponse(kind, text)
+
+    @staticmethod
+    def parse_bestmove(text: str) -> BestMoveResponse:
+        parts = text.split()
+        if parts == ["resign"]:
+            return BestMoveResponse(BestMoveKind.RESIGN)
+        if parts == ["win"]:
+            return BestMoveResponse(BestMoveKind.WIN)
+        if len(parts) != 1 and not (len(parts) == 3 and parts[1] == "ponder"):
+            return BestMoveResponse(BestMoveKind.INVALID)
+        try:
+            move = move_from_usi(parts[0])
+            if len(parts) == 3:
+                move_from_usi(parts[2])
+        except ValueError:
+            return BestMoveResponse(BestMoveKind.INVALID)
+        return BestMoveResponse(BestMoveKind.MOVE, move)
 
 
 def move_from_usi(text: str) -> Move:

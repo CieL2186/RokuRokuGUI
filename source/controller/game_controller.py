@@ -10,7 +10,7 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 from source.core import rules
 from source.core.move import Move
 from source.core.position import Position
-from source.controller.match_controller import GameState, MatchController, SearchRequest
+from source.controller.match_controller import GameState, HumanTurn, MatchController, SearchRequest
 from source.controller.match_clock import MatchClock
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
@@ -221,6 +221,16 @@ class GameController:
             action()
         elif status is not None:
             self._set_status(status)
+
+    def human_turn_to_resign(self) -> HumanTurn | None:
+        if self._closing or self._after_reap is not None:
+            return None
+        return self.match_controller.human_turn()
+
+    def resign(self, turn: HumanTurn) -> bool:
+        if self.human_turn_to_resign() != turn:
+            return False
+        return self.match_controller.submit_human_resignation(turn)
 
     def can_interrupt_match(self) -> bool:
         return (
@@ -766,6 +776,7 @@ class AIPlayer(QObject):
         self._worker.debug_log.connect(self._on_debug_log)
         self._worker.ready.connect(self._on_ready)
         self._worker.move_ready.connect(self._on_move_ready)
+        self._worker.resigned.connect(self._on_resigned)
         self._worker.error.connect(self._on_error)
         self._worker.search_rejected.connect(self._on_error)
 
@@ -827,6 +838,11 @@ class AIPlayer(QObject):
     def _on_move_ready(self, request: SearchRequest, move: Move) -> None:
         if not self._closing.is_set() and self.match_controller is not None:
             self.match_controller.submit_ai_move(request, move)
+
+    @Slot(object)
+    def _on_resigned(self, request: SearchRequest) -> None:
+        if not self._closing.is_set() and self.match_controller is not None:
+            self.match_controller.submit_ai_resignation(request)
 
     @Slot(object, str)
     def _on_error(self, request: SearchRequest | None, message: str) -> None:

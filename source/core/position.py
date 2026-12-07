@@ -2,9 +2,20 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from copy import deepcopy
+from typing import TypeAlias
 
 from source.core import rules
 from source.core.move import Move
+
+
+PositionKey: TypeAlias = tuple[
+    tuple[tuple[str, str, bool] | None, ...],
+    tuple[int, ...],
+    tuple[int, ...],
+    str,
+]
+_KEY_SQUARES = tuple(file + rank for file in "654321" for rank in "abcdef")
+_HAND_PIECES = "PLNSGBRK"
 
 
 class Position:
@@ -118,6 +129,16 @@ class Position:
 
     def get_move_history(self) -> list[Move]:
         return self.move_history.copy()
+
+    def repetition_key(self) -> PositionKey:
+        pieces = (self.board.get(square) for square in _KEY_SQUARES)
+        board = tuple(self._split_piece(piece) if piece is not None else None for piece in pieces)
+        return (
+            board,
+            tuple(self.hands["black"].get(piece, 0) for piece in _HAND_PIECES),
+            tuple(self.hands["white"].get(piece, 0) for piece in _HAND_PIECES),
+            self.side_to_move,
+        )
 
     def get_legal_moves_from(self, square: str) -> list[Move]:
         if self.phase == "配置":

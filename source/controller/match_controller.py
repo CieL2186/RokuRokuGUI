@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_clock import MatchClock
+from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
 
 
 class GameState(Enum):
@@ -40,6 +41,9 @@ class EndReason(Enum):
     INTERNAL_ERROR = "internal_error"
     INTERRUPTED = "interrupted"
     NO_LEGAL_MOVE = "no_legal_move"
+    REPETITION = "repetition"
+    PERPETUAL_CHECK = "perpetual_check"
+    MUTUAL_PERPETUAL_CHECK = "mutual_perpetual_check"
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,7 @@ class MatchController:
         self._search_id = 0
         self._active_search: SearchRequest | None = None
         self._clock_history: list[dict[str, int] | None] = []
+        self.repetition_history = RepetitionHistory()
 
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None
@@ -99,6 +104,8 @@ class MatchController:
             self.match_clock.stop_current_turn()
         self.position = position if position is not None else Position()
         self._clock_history.clear()
+        self.repetition_history = RepetitionHistory()
+        self._seed_repetition_history()
         self.state = GameState.PREPARING if defer_start else GameState.READY
         self._notify_position()
         if not defer_start:
@@ -140,6 +147,15 @@ class MatchController:
             return
         if no_legal_move:
             self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.NO_LEGAL_MOVE, self.current_side()))
+            return
+        checkers = self.repetition_history.continuous_checkers()
+        if checkers is not None:
+            if len(checkers) == 1:
+                self._lose(next(iter(checkers)), EndReason.PERPETUAL_CHECK)
+            elif checkers:
+                self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.MUTUAL_PERPETUAL_CHECK))
+            else:
+                self._end_game(MatchResult(MatchOutcome.DRAW, EndReason.REPETITION))
             return
 
         player = self.current_player()
@@ -244,6 +260,14 @@ class MatchController:
             return False
 
         self._clock_history.append(clock_snapshot)
+        if self.position.phase == "対局":
+            if self.repetition_history:
+                self.repetition_history.append(RepetitionEntry(
+                    len(self.position.move_history), self.position.repetition_key(),
+                    moving_side, self.position.is_in_check(),
+                ))
+            else:
+                self._seed_repetition_history()
         if self.on_move_played is not None:
             self.on_move_played(moving_side, move)
 
@@ -255,6 +279,12 @@ class MatchController:
     
     def _side_label(self, side: str) -> str:
         return "先手" if side == "black" else "後手"
+
+    def _seed_repetition_history(self) -> None:
+        if self.position.phase == "対局" and not self.repetition_history:
+            self.repetition_history.append(RepetitionEntry(
+                len(self.position.move_history), self.position.repetition_key(),
+            ))
         
     def undo_move(self) -> bool:
         return self.undo_moves(1) > 0
@@ -291,6 +321,8 @@ class MatchController:
             self._set_status("これ以上戻せません。")
             return 0
 
+        self.repetition_history.truncate(len(self.position.move_history))
+        self._seed_repetition_history()
         self._active_search = None
         if self.match_clock is not None:
             if oldest_snapshot is None:
@@ -345,6 +377,10 @@ class MatchController:
             return f"{side} 内部処理エラー: {result.detail}"
         if result.reason == EndReason.NO_LEGAL_MOVE:
             return f"{side}に合法手がなく、王手されていないため裁定不能です。"
+        if result.reason == EndReason.MUTUAL_PERPETUAL_CHECK:
+            return "双方が連続王手のため、千日手の勝敗は裁定不能です。"
+        if result.reason == EndReason.REPETITION:
+            return "千日手。引き分けです。"
         if result.outcome == MatchOutcome.DRAW:
             return "引き分けです。"
         winner = self._side_label(result.outcome.value)
@@ -353,6 +389,7 @@ class MatchController:
         reason = {
             EndReason.RESIGNATION: f"{side} 投了。",
             EndReason.ILLEGAL_MOVE: f"{side} 不正な手です。反則負け。",
+            EndReason.PERPETUAL_CHECK: f"{side} 連続王手の千日手。反則負け。",
         }.get(result.reason, "")
         return f"{reason}{winner}の勝ちです。"
 

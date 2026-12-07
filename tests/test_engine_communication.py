@@ -977,6 +977,33 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertFalse(old_player.is_busy)
         self.assertEqual(logs.count("[black] > gameover lose"), 1)
 
+    def test_repetition_results_are_reported_once_and_engines_reap(self):
+        for mode, reason, plies, outcomes in (
+            ("repetition", EndReason.REPETITION, 28, ("draw", "draw")),
+            ("perpetual_check", EndReason.PERPETUAL_CHECK, 117, ("win", "lose")),
+        ):
+            with self.subTest(mode=mode):
+                _, controller, logs = self.start_gui_match(mode, mode, time_mode="none")
+                match = controller.match_controller
+                players = tuple(controller._engines.values())
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(match.result.reason, reason)
+                self.assertEqual(len(match.position.move_history), plies)
+                self.assertEqual(sum(" > go " in line for line in logs), plies)
+                self.assertEqual(sum(line.startswith("[対局終了]") for line in logs), 1)
+                self.assertIsNone(match.match_clock.current_side)
+                self.assertTrue(all(not player.is_busy for player in players))
+                result = match.result
+                entries = len(match.repetition_history)
+                loser_turn = SearchRequest(match._match_id, match._search_id, match.current_side())
+                self.assertFalse(match.submit_ai_resignation(loser_turn))
+                self.assertFalse(match.submit_ai_move(loser_turn, Move(None, "1a", drop_piece="P")))
+                self.assertIs(match.result, result)
+                self.assertEqual(len(match.repetition_history), entries)
+                for side, outcome in zip(("black", "white"), outcomes):
+                    self.assertEqual(logs.count(f"[{side}] > gameover {outcome}"), 1)
+                    self.assertEqual(logs.count(f"[{side}] > quit"), 1)
+
     def test_normal_termination_notifies_winner_and_loser_once(self):
         for loser, expected_moves in (("white", 1), ("black", 2)):
             with self.subTest(loser=loser):

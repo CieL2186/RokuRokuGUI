@@ -1,5 +1,6 @@
 """Controllable USI child process for QProcess integration tests."""
 
+import json
 import os
 from pathlib import Path
 import random
@@ -71,6 +72,18 @@ for line in sys.stdin:
             print("bestmove invalid", flush=True)
             continue
         moves = position.partition(" moves ")[2].split()
+        if mode in ("repetition", "perpetual_check"):
+            if mode == "repetition":
+                filename, prefix = "nnue-mate-history.json", 16
+                cycle = ("3e2d", "1a2a", "2d3e", "2a1a")
+            else:
+                filename, prefix = "history.json", 105
+                cycle = ("4f5f", "5e4e", "5f4f", "4e5e")
+            record = Path(__file__).resolve().parents[2] / "stage4-results" / filename
+            recorded = json.loads(record.read_text(encoding="utf-8"))
+            reply = recorded[len(moves)] if len(moves) < prefix else cycle[(len(moves) - prefix) % 4]
+            print(f"bestmove {reply}", flush=True)
+            continue
         if mode == "resign_after_two" and len(moves) >= 2:
             print("bestmove resign", flush=True)
             continue

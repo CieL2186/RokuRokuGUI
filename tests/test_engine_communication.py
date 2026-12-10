@@ -1086,8 +1086,10 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(controller.finished_matches, ())
         self.assertEqual(controller._automatic_restarts, 0)
 
-    def test_rematch_cannot_start_during_reaping_and_user_actions_win(self):
-        for operation in ("cancel", "undo", "new", "close"):
+    def test_rematch_cannot_start_during_reaping_and_user_actions_win(
+        self, operations=("cancel", "undo", "new", "close"),
+    ):
+        for operation in operations:
             with self.subTest(operation=operation):
                 reached_quit, release_quit = Event(), Event()
                 send_quit = AIWorker._send_quit

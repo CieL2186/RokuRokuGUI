@@ -29,6 +29,8 @@ kernel.OpenProcess.restype = w.HANDLE
 kernel.CloseHandle.argtypes = [w.HANDLE]
 kernel.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
 kernel.WaitForSingleObject.restype = w.DWORD
+kernel.GetProcessHandleCount.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+kernel.GetProcessHandleCount.restype = w.BOOL
 kernel.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(w.FILETIME)] * 4
 kernel.GetProcessTimes.restype = w.BOOL
 kernel.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
@@ -53,7 +55,12 @@ def process_memory(pid):
             return None
         counters = Counters(size=c.sizeof(Counters))
         if psapi.GetProcessMemoryInfo(handle, c.byref(counters), counters.size):
+            handles = w.DWORD()
+            handle_count = handles.value if kernel.GetProcessHandleCount(handle, c.byref(handles)) else None
             return {"rss_bytes": counters.working_set, "private_bytes": counters.private,
+                    "handles": handle_count,
+                    "cpu_100ns": sum((value.dwHighDateTime << 32) | value.dwLowDateTime
+                                     for value in (kernel_time, user_time)),
                     "created_100ns": (creation.dwHighDateTime << 32) | creation.dwLowDateTime}
         return None
     finally:

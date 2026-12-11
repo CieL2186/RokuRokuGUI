@@ -17,12 +17,15 @@ from source.controller.rematch import FinishedMatch, RematchRequest, freeze_sett
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
-    TIMED_CLOCK_MODES,
     SearchMode,
     SearchSettings,
     build_search_limits,
+    effective_search_settings,
     validate_search_settings,
 )
+from source.engine.usi_parser import USIIdentity
+from source.kifu.ki2_diagnostics import Ki2SaveError, Ki2SaveErrorKind
+from source.kifu.live_record import CapturedGameRecord, capture_live_record
 
 
 class GameController:
@@ -65,6 +68,8 @@ class GameController:
         self._closing = False
         self._status_text = ""
         self._status_before_reap: str | None = None
+        self._gui_thread = QThread.currentThread()
+        self._switching_match = False
 
         self.match_controller = MatchController(
             on_position_changed=self._refresh_view,
@@ -77,7 +82,7 @@ class GameController:
         self.white_player = HumanPlayer("white", self)
 
         self._connect_board_signal()
-        self._begin_new_game(None, None)
+        self._begin_new_game(None, None, implicit_start=True)
 
     @property
     def position(self) -> Position:
@@ -90,6 +95,18 @@ class GameController:
     @property
     def rematch_pending(self) -> bool:
         return self._pending_rematch is not None
+
+    def capture_game_record(self) -> CapturedGameRecord:
+        match = self.match_controller
+        if QThread.currentThread() != self._gui_thread or self._switching_match or match.capture_busy:
+            raise Ki2SaveError(Ki2SaveErrorKind.CAPTURE_BUSY, "capture", "対局状態の更新完了後に局面を取得してください。")
+        if match.state == GameState.PREPARING and match.position.phase == "対局":
+            raise Ki2SaveError(Ki2SaveErrorKind.CAPTURE_BUSY, "capture", "対局の準備中です。")
+        settings = self._match_settings or {}
+        return capture_live_record(
+            match, series_id=self._series_id, black_name=settings.get("black_name"),
+            white_name=settings.get("white_name"),
+        )
 
     def new_game(self, position: Position | None = None) -> None:
         self._request_new_game(self._match_settings, position)
@@ -133,23 +150,30 @@ class GameController:
     def _begin_new_game(
         self, settings: dict[str, object] | None, position: Position | None, *,
         match_clock: MatchClock | None = None, end_settings: EndSettings = EndSettings(),
-        rematch: bool = False,
+        rematch: bool = False, implicit_start: bool = False,
     ) -> None:
-        if not rematch:
-            self._series_id += 1
-            self._automatic_restarts = 0
-            self._finished_matches.clear()
-        self.clear_human_selection()
+        was_switching = self._switching_match
+        self._switching_match = True
+        try:
+            if not rematch:
+                self._series_id += 1
+                self._automatic_restarts = 0
+                self._finished_matches.clear()
+            self.clear_human_selection()
 
-        if self._move_list_widget is not None and hasattr(self._move_list_widget, "clear_moves"):
-            self._move_list_widget.clear_moves()
+            if self._move_list_widget is not None and hasattr(self._move_list_widget, "clear_moves"):
+                self._move_list_widget.clear_moves()
 
-        self._match_settings = settings
-        self.match_clock = match_clock
-        self.match_controller.set_match_clock(self.match_clock)
-        self._configure_players()
-        self.match_controller.new_game(position, defer_start=True, end_settings=end_settings)
-        self._start_engines()
+            self._match_settings = settings
+            self.match_clock = match_clock
+            self.match_controller.set_match_clock(self.match_clock)
+            self._configure_players()
+            self.match_controller.new_game(
+                position, defer_start=True, end_settings=end_settings, implicit_start=implicit_start,
+            )
+            self._start_engines()
+        finally:
+            self._switching_match = was_switching
 
     def _configure_players(self) -> None:
         settings = self._match_settings or {}
@@ -209,7 +233,8 @@ class GameController:
             player.start_engine()
 
     def _on_engine_ready(self, player: AIPlayer) -> None:
-        if player not in self._awaiting_ready:
+        if (player not in self._awaiting_ready or self._engines.get(player.side) is not player
+                or player.engine_match_id != self.match_controller.match_id):
             return
         self._awaiting_ready.remove(player)
         if not self._awaiting_ready:
@@ -311,10 +336,16 @@ class GameController:
         next_clock = MatchClock(next_settings)
         remaining = self.match_clock.snapshot_remaining() if self.match_clock else None
         self._pending_rematch = None
+        captured_record = capture_error = None
+        try:
+            captured_record = self.capture_game_record()
+        except Ki2SaveError as exc:
+            capture_error = exc.diagnostic
         self._finished_matches.append(FinishedMatch(
             self._series_id, match._match_id, freeze_settings(settings), match.end_settings,
             tuple(match.position.move_history), match.result,
             (remaining["black"], remaining["white"]) if remaining is not None else None,
+            captured_record, capture_error,
         ))
         if match.end_settings.automatic_restart:
             self._automatic_restarts += 1
@@ -824,6 +855,8 @@ class AIPlayer(QObject):
         self._reaper: QTimer | None = None
         # キュー済みの探索も、終了依頼を受けた時点から抑止する。
         self._closing = Event()
+        self.engine_match_id: int | None = None
+        self._engine_identity: USIIdentity | None = None
 
     @property
     def is_busy(self) -> bool:
@@ -856,17 +889,16 @@ class AIPlayer(QObject):
     def start_engine(self) -> None:
         if self.is_busy or self._closing.is_set():
             return
+        match = self.match_controller
+        self.engine_match_id = match.match_id if match is not None else None
+        self._engine_identity = None
+        settings = effective_search_settings(match.match_clock if match is not None else None, self.search_settings)
+        description = SEARCH_MODE_LABELS[settings.mode]
+        if settings.value is not None:
+            unit = "ms" if settings.mode == SearchMode.MOVETIME else ""
+            description += f" {settings.value}{unit}"
         if self.search_settings is None:
-            clock = self.match_controller.match_clock if self.match_controller is not None else None
-            description = (
-                "対局時計に従う" if clock is not None and clock.time_mode in TIMED_CLOCK_MODES else "固定探索深さ 1"
-            ) + "（設定省略時の既定値）"
-        else:
-            settings = self.search_settings
-            description = SEARCH_MODE_LABELS[settings.mode]
-            if settings.value is not None:
-                unit = "ms" if settings.mode == SearchMode.MOVETIME else ""
-                description += f" {settings.value}{unit}"
+            description += "（設定省略時の既定値）"
         self._on_debug_log(f"[{self.side}] 探索設定: {description}")
         self._thread = QThread(self)
         self._worker = AIWorker(
@@ -881,6 +913,7 @@ class AIPlayer(QObject):
         self._shutdown_requested.connect(self._worker.shutdown)
 
         self._worker.debug_log.connect(self._on_debug_log)
+        self._worker.identity_ready.connect(self._on_identity_ready)
         self._worker.ready.connect(self._on_ready)
         self._worker.move_ready.connect(self._on_move_ready)
         self._worker.resigned.connect(self._on_resigned)
@@ -940,6 +973,16 @@ class AIPlayer(QObject):
     def _on_ready(self, _pid: int) -> None:
         if not self._closing.is_set():
             self.ready.emit(self)
+
+    @Slot(object)
+    def _on_identity_ready(self, identity: USIIdentity) -> None:
+        if (not self._closing.is_set() and self.match_controller is not None
+                and self.engine_match_id == self.match_controller.match_id):
+            if identity.name is not None or identity.author is not None or identity.version is not None:
+                self._engine_identity = identity
+
+    def identity_for_match(self, match_id: int) -> USIIdentity | None:
+        return self._engine_identity if self.engine_match_id == match_id else None
 
     @Slot(object, object)
     def _on_move_ready(self, request: SearchRequest, move: Move) -> None:

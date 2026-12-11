@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from threading import Event
 from time import monotonic_ns
@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from source.controller.match_controller import SearchRequest
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
-from source.engine.usi_parser import BestMoveKind, ResponseKind, USIParser
+from source.engine.usi_parser import BestMoveKind, ResponseKind, USIIdentity, USIParser
 from source.engine.usi_process import USIProcess
 
 
@@ -49,6 +49,7 @@ class EngineSearch:
 
 class AIWorker(QObject):
     ready = Signal(int)
+    identity_ready = Signal(object)
     move_ready = Signal(object, object)
     resigned = Signal(object)
     search_stopped = Signal(object)
@@ -82,6 +83,7 @@ class AIWorker(QObject):
         self._process: USIProcess | None = None
         self._deadline: QTimer | None = None
         self._deadline_ns: int | None = None
+        self._identity = USIIdentity()
 
     @Slot()
     def start(self) -> None:
@@ -211,12 +213,18 @@ class AIWorker(QObject):
         if line:
             self._log(f"< {line}")
         response = USIParser.parse(line)
-        if self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.USI_OK:
+        if self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.ID:
+            entry = USIParser.parse_identity(response.text)
+            if entry is not None:
+                field, value = entry
+                self._identity = replace(self._identity, **{field: value})
+        elif self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.USI_OK:
             self._transition(EngineState.WAIT_READY_OK, self.timeouts.initialization_ms)
             self._send("isready")
         elif self.state == EngineState.WAIT_READY_OK and response.kind == ResponseKind.READY_OK:
             if self._send("usinewgame"):
                 self._transition(EngineState.READY)
+                self.identity_ready.emit(self._identity)
                 self.ready.emit(self._process.process_id)
         elif response.kind == ResponseKind.BEST_MOVE and self.state in (
             EngineState.SEARCHING, EngineState.STOPPING,

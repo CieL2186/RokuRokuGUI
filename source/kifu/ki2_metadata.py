@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
-from enum import StrEnum
+from enum import Enum, StrEnum
 import json
 import math
 import re
@@ -12,7 +12,7 @@ import unicodedata
 from source.engine.search_limits import SearchMode, SearchSettings
 from source.kifu.ki2_diagnostics import Ki2Annotation, Ki2ErrorKind, Ki2ReadError, Ki2Warning
 from source.kifu.model import (
-    KI2_METADATA_VERSION, ClockMode, ClockSampleKind, EngineIdentity, ImpasseScore, PlayerKind, RecordMetadata,
+    KI2_METADATA_VERSION, ClockMode, ClockSampleKind, EngineIdentity, GameRecord, ImpasseScore, PlayerKind, RecordMetadata,
     RecordedAdjudication, RecordedClockSettings, RecordedClockSnapshot, RecordedEndReason,
     RecordedEndSettings, RecordedPlayer, RecordOutcome, RecordState, SeatTimes,
 )
@@ -28,6 +28,7 @@ _ENVELOPE = re.compile(rf"{re.escape(METADATA_PREFIX)}[ \t]+v=([1-9][0-9]*)[ \t]
 _DOCUMENTARY_SECTIONS = frozenset({
     "result", "players", "clock_settings", "clock_snapshot", "end_settings", "extras",
 })
+_PLAYER_FIELDS = ("kind", "engine", "search")
 _OPERATIONAL_KEYS = frozenset({
     "applyrules", "board", "boardsize", "boardsnapshot", "color", "handicap", "hands", "initialboard",
     "initialhands", "initialposition", "initialstate", "move", "movelist", "moves", "movetokens", "phase",
@@ -154,7 +155,7 @@ def _decode_model(model, raw, *, converters=None, required=()):
 
 def _player(raw: object) -> RecordedPlayer:
     data = _object(raw, "対局者の追加情報")
-    _only_fields(data, ("kind", "engine", "search"), "対局者の追加情報")
+    _only_fields(data, _PLAYER_FIELDS, "対局者の追加情報")
     return _decode_model(RecordedPlayer, data, converters={
         "kind": PlayerKind,
         "engine": lambda obj: _decode_model(EngineIdentity, obj),
@@ -195,6 +196,42 @@ def _known_metadata(data: dict[str, object], plies: int | None) -> ParsedMetadat
             }) if end_settings is not None else None,
         ),
     )
+
+
+def _metadata_value(value):
+    if isinstance(value, Enum):
+        return value.value
+    if type(value) in (str, int, bool):
+        return value
+    return _encode_fields(value, (field.name for field in fields(value)))
+
+
+def _encode_fields(model, names) -> dict[str, object]:
+    return {name: _metadata_value(value) for name in names if (value := getattr(model, name)) is not None}
+
+
+def metadata_payload(record: GameRecord) -> dict[str, object]:
+    """Project typed v1 fields. The basic part already carries names and the footer."""
+    data = {"plies": record.plies}
+    players = {side: values for side in ("black", "white")
+               if (values := _encode_fields(getattr(record, side), _PLAYER_FIELDS))}
+    if players:
+        data["players"] = players
+    result = record.result
+    annotations = ResultAnnotations(
+        state=result.state if result.state is RecordState.IN_PROGRESS else None,
+        reason=result.reason, adjudication=result.adjudication, impasse=result.impasse,
+    )
+    if fields_data := _metadata_value(annotations):
+        data["result"] = fields_data
+    if record.metadata is not None:
+        data.update(_encode_fields(record.metadata, ("clock_settings", "clock_snapshot", "end_settings")))
+    return data
+
+
+def format_metadata(data: dict[str, object]) -> str:
+    payload = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return f"{METADATA_PREFIX} v={METADATA_VERSION} scope={METADATA_SCOPE} {payload}"
 
 
 def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) -> ParsedMetadata:

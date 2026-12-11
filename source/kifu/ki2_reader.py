@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+import os
 from pathlib import Path
-import re
 
 from source.core.impasse import ImpassePoints, score_impasse
 from source.core.position import Position, PositionKey
@@ -13,14 +13,13 @@ from source.kifu.ki2_diagnostics import (
     Ki2Annotation, Ki2ErrorKind, Ki2Location, Ki2ReadError, Ki2Warning, check_cancel,
 )
 from source.kifu.ki2_metadata import METADATA_VERSION, ParsedMetadata, ResaveRestriction, parse_metadata
-from source.kifu.ki2_syntax import MAX_FILE_BYTES, ParsedKi2, _parse_document
+from source.kifu.ki2_syntax import MAX_FILE_BYTES, ParsedKi2, parse_document, text_location
 from source.kifu.model import GameRecord, InitialPosition, RecordedEndReason, RecordedResult, RecordOutcome, RecordState
 from source.kifu.notation import (
     Ki2AmbiguousMoveError, Ki2NoLegalMoveError, Ki2SyntaxError, parse_move_token, resolve_move,
 )
 
 
-_BAD_CONTROL = re.compile(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _READ_CHUNK_BYTES = 64 * 1024
 
 
@@ -33,6 +32,13 @@ class ReplayFacts:
 
 
 @dataclass(frozen=True, slots=True)
+class Ki2FileSource:
+    path: Path
+    resolved: Path | None
+    file_id: tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
 class Ki2LoadResult:
     record: GameRecord
     facts: ReplayFacts
@@ -41,6 +47,8 @@ class Ki2LoadResult:
     metadata_source: Ki2Annotation | None
     metadata_version: int | None
     resave_restrictions: tuple[ResaveRestriction, ...]
+    header_order: tuple[str, ...] = ()
+    file_source: Ki2FileSource | None = field(default=None, repr=False, compare=False)
 
     @property
     def can_resave(self) -> bool:
@@ -62,6 +70,13 @@ def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -
     data = bytearray()
     try:
         with file.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            source_path = file.absolute()
+            try:
+                resolved_path = source_path.resolve(strict=True)
+            except (OSError, RuntimeError):
+                resolved_path = None
+            file_source = Ki2FileSource(source_path, resolved_path, (stat.st_dev, stat.st_ino))
             while True:
                 chunk = stream.read(min(_READ_CHUNK_BYTES, MAX_FILE_BYTES + 1 - len(data)))
                 if not chunk:
@@ -80,7 +95,7 @@ def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -
         raise Ki2ReadError(Ki2ErrorKind.DECODE, "CP932として読み取れないバイトがあります。",
                            source_name=name, location=Ki2Location(data.count(b"\n", 0, exc.start) + 1, column),
                            byte_offset=exc.start) from exc
-    return _parse(text, name, cancelled)
+    return replace(_parse(text, name, cancelled), file_source=file_source)
 
 
 def parse_ki2(
@@ -93,27 +108,15 @@ def parse_ki2(
         size = len(text.encode("cp932", errors="strict"))
     except UnicodeEncodeError as exc:
         raise Ki2ReadError(Ki2ErrorKind.ENCODE, "CP932で表現できない文字があります。", source_name=source_name,
-                           location=_text_location(text, exc.start)) from exc
+                           location=text_location(text, exc.start)) from exc
     if size > MAX_FILE_BYTES:
         raise _file_size_error(source_name)
     return _parse(text, source_name, cancelled)
 
 
-def _text_location(text: str, offset: int) -> Ki2Location:
-    return Ki2Location(text.count("\n", 0, offset) + 1, offset - text.rfind("\n", 0, offset),
-                       token=text[offset:offset + 1])
-
-
 def _parse(text: str, source_name: str | None, cancelled: Callable[[], bool] | None) -> Ki2LoadResult:
     check_cancel(cancelled, source_name)
-    invalid = _BAD_CONTROL.search(text)
-    if invalid is not None:
-        raise Ki2ReadError(Ki2ErrorKind.SYNTAX, "制御文字または単独のCRが含まれています。",
-                           source_name=source_name, location=_text_location(text, invalid.start()))
-    if not text.strip():
-        raise Ki2ReadError(Ki2ErrorKind.EMPTY, "空の棋譜です。", source_name=source_name)
-
-    parsed = _parse_document(text, source_name, cancelled)
+    parsed = parse_document(text, source_name, cancelled)
     check_cancel(cancelled, source_name)
     metadata = parse_metadata(parsed.metadata, source_name)
     result, result_location = _recorded_result(parsed, metadata, source_name)
@@ -125,11 +128,7 @@ def _parse(text: str, source_name: str | None, cancelled: Callable[[], bool] | N
         raise Ki2ReadError(Ki2ErrorKind.POSITION, str(exc), source_name=source_name,
                            location=parsed.board_location) from exc
 
-    position = initial.to_position(keep_undo=False)
-    non_mover = "white" if parsed.side_to_move == "black" else "black"
-    if position.is_in_check(non_mover):
-        raise Ki2ReadError(Ki2ErrorKind.POSITION, "初期局面で手番でない側の玉が王手されています。",
-                           source_name=source_name, location=parsed.board_location)
+    position = start_replay(initial, source_name, parsed.board_location)
     _replay(position, parsed.moves, source_name, cancelled)
     facts = _verify_position(position, result, source_name, result_location)
     check_cancel(cancelled, source_name)
@@ -142,7 +141,16 @@ def _parse(text: str, source_name: str | None, cancelled: Callable[[], bool] | N
         metadata=metadata.settings,
     )
     return Ki2LoadResult(record, facts, metadata.warnings, tuple(parsed.annotations), parsed.metadata,
-                         metadata.version, metadata.resave_restrictions)
+                         metadata.version, metadata.resave_restrictions, tuple(parsed.header_order))
+
+
+def start_replay(initial: InitialPosition, source_name: str | None, location: Ki2Location) -> Position:
+    position = initial.to_position(keep_undo=False)
+    non_mover = "white" if position.side_to_move == "black" else "black"
+    if position.is_in_check(non_mover):
+        raise Ki2ReadError(Ki2ErrorKind.POSITION, "初期局面で手番でない側の玉が王手されています。",
+                           source_name=source_name, location=location)
+    return position
 
 
 def _recorded_result(

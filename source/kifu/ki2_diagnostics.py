@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 
 class Ki2ErrorKind(StrEnum):
@@ -94,8 +95,70 @@ class Ki2AnnotationKind(StrEnum):
     METADATA = "metadata"
 
 
+class Ki2AnnotationSection(StrEnum):
+    HEADER = "header"
+    MOVES = "moves"
+    RESULT = "result"
+
+
+@dataclass(frozen=True, slots=True)
+class Ki2AnnotationAnchor:
+    section: Ki2AnnotationSection
+    after_header: str | None = None
+    after_ply: int | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class Ki2Annotation:
     text: str
     location: Ki2Location
     kind: Ki2AnnotationKind
+    anchor: Ki2AnnotationAnchor | None = None
+
+
+class Ki2SaveErrorKind(StrEnum):
+    PLACEMENT_INCOMPLETE = "placement_incomplete"
+    CAPTURE_BUSY = "capture_busy"
+    RECORD = "record"
+    ILLEGAL_MOVE = "illegal_move"
+    NOTATION = "notation"
+    FINAL_POSITION = "final_position"
+    RESULT = "result"
+    METADATA = "metadata"
+    RESAVE_RESTRICTED = "resave_restricted"
+    OMISSIONS_UNAPPROVED = "omissions_unapproved"
+    SAME_SOURCE = "same_source"
+    LIMIT = "limit"
+    HEADER = "header"
+    ENCODE = "encode"
+    DESTINATION = "destination"
+    FILE_EXISTS = "file_exists"
+    TEMP_CREATE = "temp_create"
+    WRITE = "write"
+    PUBLISH = "publish"
+    CANCELLED = "cancelled"
+
+
+@dataclass(frozen=True, slots=True)
+class Ki2SaveDiagnostic:
+    kind: Ki2SaveErrorKind
+    stage: str
+    detail: str
+    field: str | None = None
+    location: Ki2Location = Ki2Location()
+    destination: Path | None = None
+    basic_available: bool = False
+
+
+class Ki2SaveError(ValueError):
+    def __init__(
+        self, kind: Ki2SaveErrorKind, stage: str, detail: str, *,
+        field: str | None = None, location: Ki2Location = Ki2Location(),
+        destination: Path | None = None, basic_available: bool = False,
+    ) -> None:
+        self.diagnostic = Ki2SaveDiagnostic(kind, stage, detail, field, location, destination, basic_available)
+        super().__init__(detail)
+
+    @property
+    def kind(self) -> Ki2SaveErrorKind:
+        return self.diagnostic.kind

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from source.controller.match_clock import MatchClock, Side
 
 
-FALLBACK_GO_COMMAND = "go depth 1"
+FALLBACK_SEARCH_DEPTH = 1
+FALLBACK_GO_COMMAND = f"go depth {FALLBACK_SEARCH_DEPTH}"
 MIN_SEARCH_RESPONSE_TIMEOUT_MS = 30_000
 SEARCH_RESPONSE_GRACE_MS = 2_000
 DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES = 60
@@ -78,20 +79,31 @@ def _time_response_timeout_ms(budget_ms: int) -> int:
     return max(MIN_SEARCH_RESPONSE_TIMEOUT_MS, budget_ms + SEARCH_RESPONSE_GRACE_MS)
 
 
+def effective_search_settings(clock: MatchClock | None, settings: SearchSettings | None) -> SearchSettings:
+    if settings is not None:
+        if isinstance(settings, SearchSettings) and settings.mode in FIXED_WORK_MODES and settings.response_limit_ms is None:
+            return replace(settings, response_limit_ms=DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES * MS_PER_MINUTE)
+        return settings
+    if clock is not None and clock.time_mode in TIMED_CLOCK_MODES:
+        return SearchSettings(SearchMode.CLOCK)
+    return SearchSettings(SearchMode.DEPTH, FALLBACK_SEARCH_DEPTH)
+
+
 def build_search_limits(
     clock: MatchClock | None, side: Side, settings: SearchSettings | None = None,
 ) -> tuple[str, int, str | None]:
     """GUIスレッドで go、応答待ち時間、暫定切り替えの理由を確定する。"""
-    if settings is not None:
-        validate_search_settings(settings, clock.time_mode if clock is not None else "none")
-        if settings.mode == SearchMode.MOVETIME:
-            assert settings.value is not None
-            return f"go movetime {settings.value}", _time_response_timeout_ms(settings.value), None
-        if settings.mode in FIXED_WORK_MODES:
-            timeout_ms = settings.response_limit_ms
-            if timeout_ms is None:
-                timeout_ms = DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES * MS_PER_MINUTE
-            return f"go {settings.mode.value} {settings.value}", timeout_ms, None
+    implicit = settings is None
+    settings = effective_search_settings(clock, settings)
+    if implicit and settings.mode == SearchMode.DEPTH:
+        return FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS, None
+    validate_search_settings(settings, clock.time_mode if clock is not None else "none")
+    if settings.mode == SearchMode.MOVETIME:
+        assert settings.value is not None
+        return f"go movetime {settings.value}", _time_response_timeout_ms(settings.value), None
+    if settings.mode in FIXED_WORK_MODES:
+        assert settings.response_limit_ms is not None
+        return f"go {settings.mode.value} {settings.value}", settings.response_limit_ms, None
 
     budget = clock.turn_budget_ms(side) if clock is not None else None
     if clock is None or budget is None:

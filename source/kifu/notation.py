@@ -153,6 +153,10 @@ def resolve_move(position: Position, token: Ki2MoveToken, previous_to: str | Non
         raise Ki2NoLegalMoveError("着手側と局面の手番が一致しません。")
 
     origins, drop = _classify_candidates(position, target, token.piece)
+    return _resolve_candidates(token, origins, drop)
+
+
+def _resolve_candidates(token: Ki2MoveToken, origins: tuple[_Origin, ...], drop: Move | None) -> Move:
     if token.action == "打":
         candidates = [] if drop is None else [drop]
     elif not origins and not (token.relative or token.motion or token.action):
@@ -215,4 +219,16 @@ def format_move(position: Position, move: Move, previous_to: str | None = None) 
     else:
         file, rank = move.to_square
         target = _FILES[int(file) - 1] + _RANKS[ord(rank) - ord("a")]
-    return _SIDE_SYMBOLS[position.get_side_to_move()] + target + _PIECE_NAMES[piece] + suffix
+    side = position.get_side_to_move()
+    text = _SIDE_SYMBOLS[side] + target + _PIECE_NAMES[piece] + suffix
+    # Reuse the same candidates before applying the move. This also checks the
+    # reader's one-move grammar without generating legal moves a second time.
+    parsed = parse_move_token(text)
+    try:
+        resolved = _resolve_candidates(parsed, origins, drop)
+    except Ki2NoLegalMoveError as exc:
+        raise Ki2SyntaxError("生成したKI2表記から着手を復元できません。") from exc
+    if (parsed.side != side or (parsed.to_square or previous_to) != move.to_square
+            or parsed.piece != piece or resolved != move):
+        raise Ki2SyntaxError("生成したKI2表記が別の着手を指しています。")
+    return text

@@ -16,6 +16,7 @@ from source.engine.search_limits import SearchSettings
 _SQUARES = tuple(Position.create_empty_board())
 _SIDES = ("black", "white")
 _DROPPABLE = frozenset("PLNSGBR")
+KI2_METADATA_VERSION = 1
 
 
 def _optional_type(value: object, expected: type, label: str) -> None:
@@ -73,12 +74,13 @@ class InitialPosition:
             promotion_ranks,
         )
 
-    def to_position(self) -> Position:
+    def to_position(self, *, keep_undo: bool = True) -> Position:
         return Position.from_battle_state(
             dict(zip(_SQUARES, self.squares, strict=True)),
             {"black": dict(self.black_hand), "white": dict(self.white_hand)},
             self.side_to_move,
             promotion_ranks=self.promotion_ranks,
+            keep_undo=keep_undo,
         )
 
 
@@ -322,13 +324,13 @@ class RecordedEndSettings:
 
 @dataclass(frozen=True, slots=True)
 class RecordMetadata:
-    version: int = 1
+    version: int = KI2_METADATA_VERSION
     clock_settings: RecordedClockSettings | None = None
     clock_snapshot: RecordedClockSnapshot | None = None
     end_settings: RecordedEndSettings | None = None
 
     def __post_init__(self) -> None:
-        if type(self.version) is not int or self.version != 1:
+        if type(self.version) is not int or self.version != KI2_METADATA_VERSION:
             raise ValueError("未対応の棋譜追加情報の版です。")
         _optional_type(self.clock_settings, RecordedClockSettings, "時計初期設定")
         _optional_type(self.clock_snapshot, RecordedClockSnapshot, "時計残高")

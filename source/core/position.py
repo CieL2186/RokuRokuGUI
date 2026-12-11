@@ -22,6 +22,7 @@ class Position:
     """局面データと基本操作を管理する。"""
 
     def __init__(self) -> None:
+        self._keep_undo = True
         self.board: dict[str, str | None] = self.create_empty_board()
         self.side_to_move: str = "black"
         self.phase: str = "配置"
@@ -58,11 +59,14 @@ class Position:
         side_to_move: str,
         *,
         promotion_ranks: int = rules.PROMOTION_ZONE_RANKS,
+        keep_undo: bool = True,
     ) -> Position:
         """Restore a detached battle position with the complete 66 shogi inventory."""
         # The scorer already checks the complete post-placement inventory and piece syntax.
         from source.core.impasse import score_impasse
 
+        if type(keep_undo) is not bool:
+            raise ValueError("待った履歴を保持するかは真偽値で指定してください。")
         if type(side_to_move) is not str or side_to_move not in ("black", "white"):
             raise ValueError("手番が不正です。")
         if type(promotion_ranks) is not int or promotion_ranks != rules.PROMOTION_ZONE_RANKS:
@@ -79,6 +83,7 @@ class Position:
         position.hands = {side: dict(hands[side]) for side in position.hands}
         position.side_to_move = side_to_move
         position.phase = "対局"
+        position._keep_undo = keep_undo
         score_impasse(position)
         # Zero counts carry no pieces and need not be kept when applying moves.
         position.hands = {
@@ -219,7 +224,8 @@ class Position:
         if not self.is_legal_move(move):
             return False
 
-        self._push_undo_state()
+        if self._keep_undo:
+            self._push_undo_state()
 
         if self._is_drop_move(move):
             return self._do_drop_move(move)
@@ -227,6 +233,7 @@ class Position:
         return self._do_board_move(move)
 
     def undo_move(self) -> bool:
+        """Return False without changing a position with no undo snapshot."""
         if not self._undo_stack:
             return False
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from typing import TypeAlias
 
@@ -49,6 +49,43 @@ class Position:
             for rank_char in "abcdef":
                 board[f"{file_num}{rank_char}"] = None
         return board
+
+    @classmethod
+    def from_battle_state(
+        cls,
+        board: Mapping[str, str | None],
+        hands: Mapping[str, Mapping[str, int]],
+        side_to_move: str,
+        *,
+        promotion_ranks: int = rules.PROMOTION_ZONE_RANKS,
+    ) -> Position:
+        """Restore a detached battle position with the complete 66 shogi inventory."""
+        # The scorer already checks the complete post-placement inventory and piece syntax.
+        from source.core.impasse import score_impasse
+
+        if type(side_to_move) is not str or side_to_move not in ("black", "white"):
+            raise ValueError("手番が不正です。")
+        if type(promotion_ranks) is not int or promotion_ranks != rules.PROMOTION_ZONE_RANKS:
+            raise ValueError("未対応の成り段です。")
+
+        position = cls()
+        if not isinstance(board, Mapping) or board.keys() != position.board.keys():
+            raise ValueError("盤面は6×6の全座標が必要です。")
+        if (not isinstance(hands, Mapping) or hands.keys() != position.hands.keys()
+                or any(not isinstance(hand, Mapping) for hand in hands.values())):
+            raise ValueError("先手・後手の持ち駒が必要です。")
+
+        position.board = {square: board[square] for square in position.board}
+        position.hands = {side: dict(hands[side]) for side in position.hands}
+        position.side_to_move = side_to_move
+        position.phase = "対局"
+        score_impasse(position)
+        # Zero counts carry no pieces and need not be kept when applying moves.
+        position.hands = {
+            side: {piece: count for piece, count in hand.items() if count}
+            for side, hand in position.hands.items()
+        }
+        return position
 
     def new_game(self) -> None:
         """新規対局を配置フェーズから開始する。

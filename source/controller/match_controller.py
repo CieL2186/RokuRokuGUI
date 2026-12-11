@@ -4,9 +4,18 @@ from enum import Enum
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from source.core.impasse import (
+    ImpasseDecision,
+    InvalidImpassePosition,
+    adjudicate_impasse,
+    is_mutual_entry,
+    score_impasse,
+)
+from source.controller.end_settings import Adjudication, EndSettings
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_clock import MatchClock
+from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
 
 
 class GameState(Enum):
@@ -21,6 +30,45 @@ class GameState(Enum):
 class SearchRequest:
     match_id: int
     search_id: int
+    side: str
+
+
+class MatchOutcome(Enum):
+    BLACK_WIN = "black"
+    WHITE_WIN = "white"
+    DRAW = "draw"
+    NO_OUTCOME = None
+
+
+class EndReason(Enum):
+    CHECKMATE = "checkmate"
+    RESIGNATION = "resignation"
+    TIMEOUT = "timeout"
+    ILLEGAL_MOVE = "illegal_move"
+    ENGINE_ERROR = "engine_error"
+    INTERNAL_ERROR = "internal_error"
+    INTERRUPTED = "interrupted"
+    NO_LEGAL_MOVE = "no_legal_move"
+    REPETITION = "repetition"
+    PERPETUAL_CHECK = "perpetual_check"
+    MUTUAL_PERPETUAL_CHECK = "mutual_perpetual_check"
+    MUTUAL_ENTRY = "mutual_entry"
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    outcome: MatchOutcome
+    reason: EndReason
+    side: str | None = None
+    detail: str = ""
+    impasse: ImpasseDecision | None = None
+    adjudication: Adjudication | None = None
+
+
+@dataclass(frozen=True)
+class HumanTurn:
+    match_id: int
+    turn_id: int
     side: str
 
 
@@ -44,9 +92,13 @@ class MatchController:
         self.on_game_over = on_game_over
         self.match_clock: MatchClock | None = None
         self._match_id = 0
+        self._turn_id = 0
+        self.result: MatchResult | None = None
         self._search_id = 0
         self._active_search: SearchRequest | None = None
         self._clock_history: list[dict[str, int] | None] = []
+        self.repetition_history = RepetitionHistory()
+        self.end_settings = EndSettings()
 
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None
@@ -56,13 +108,20 @@ class MatchController:
         self.black_player.set_match_controller(self)
         self.white_player.set_match_controller(self)
 
-    def new_game(self, position: Position | None = None, *, defer_start: bool = False) -> None:
+    def new_game(
+        self, position: Position | None = None, *, defer_start: bool = False,
+        end_settings: EndSettings = EndSettings(),
+    ) -> None:
         self._match_id += 1
+        self.result = None
+        self.end_settings = end_settings
         self._active_search = None
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
         self.position = position if position is not None else Position()
         self._clock_history.clear()
+        self.repetition_history = RepetitionHistory()
+        self._seed_repetition_history()
         self.state = GameState.PREPARING if defer_start else GameState.READY
         self._notify_position()
         if not defer_start:
@@ -75,11 +134,11 @@ class MatchController:
             self.start_current_turn()
 
     def interrupt(self, message: str) -> None:
-        self._end_game(None, message)
+        self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERRUPTED, detail=message))
 
     def engine_failed(self, side: str, message: str) -> None:
         if not self.is_ended() and not self.check_timeout():
-            self._end_game(None, f"{self._side_label(side)} AIエラー: {message}")
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.ENGINE_ERROR, side, message))
 
     def current_side(self) -> str:
         return self.position.get_side_to_move()
@@ -91,8 +150,34 @@ class MatchController:
         if self.state != GameState.READY:
             return
 
-        if self.position.is_game_over():
-            self._finish_game()
+        try:
+            result = self.position.get_game_result()
+            # If in check, get_game_result has already searched legal replies.
+            no_legal_move = result is None and self.position.is_stalemate()
+        except Exception as exc:
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
+                                       self.current_side(), str(exc)))
+            return
+        if result is not None:
+            self._end_game(MatchResult(MatchOutcome(result), EndReason.CHECKMATE, self.current_side()))
+            return
+        if no_legal_move:
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.NO_LEGAL_MOVE, self.current_side()))
+            return
+        checkers = self.repetition_history.continuous_checkers()
+        if checkers is not None:
+            if len(checkers) == 1:
+                self._lose(next(iter(checkers)), EndReason.PERPETUAL_CHECK)
+            elif checkers:
+                self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.MUTUAL_PERPETUAL_CHECK))
+            else:
+                self._adjudicate(EndReason.REPETITION, self.end_settings.repetition_adjudication)
+            return
+
+        plies = self.repetition_history.mutual_entry_plies
+        if (self.end_settings.mutual_entry_enabled and plies is not None
+                and plies >= self.end_settings.mutual_entry_plies and not self.position.is_in_check()):
+            self._adjudicate(EndReason.MUTUAL_ENTRY, self.end_settings.mutual_entry_adjudication)
             return
 
         player = self.current_player()
@@ -105,6 +190,7 @@ class MatchController:
         if self.match_clock is not None:
             self.match_clock.start_turn(side)
 
+        self._turn_id += 1
         if player.is_human:
             self.state = GameState.WAIT_HUMAN
             player.start_turn(self.position)
@@ -134,11 +220,32 @@ class MatchController:
 
         return self._apply_move(move)
 
+    def human_turn(self) -> HumanTurn | None:
+        if self.state != GameState.WAIT_HUMAN:
+            return None
+        return HumanTurn(self._match_id, self._turn_id, self.current_side())
+
+    def submit_human_resignation(self, turn: HumanTurn) -> bool:
+        if self.human_turn() != turn or self.check_timeout():
+            return False
+        self._lose(turn.side, EndReason.RESIGNATION)
+        return True
+
+    def submit_ai_resignation(self, request: SearchRequest) -> bool:
+        if not self.is_current_search(request) or self.check_timeout():
+            return False
+        self._lose(request.side, EndReason.RESIGNATION)
+        return True
+
+    def _lose(self, side: str, reason: EndReason) -> None:
+        winner = MatchOutcome.WHITE_WIN if side == "black" else MatchOutcome.BLACK_WIN
+        self._end_game(MatchResult(winner, reason, side))
+
     def submit_ai_error(self, request: SearchRequest, message: str) -> bool:
         if not self.is_current_search(request) or self.check_timeout():
             return False
 
-        self._end_game(None, f"{self._side_label(request.side)} AIエラー: {message}")
+        self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.ENGINE_ERROR, request.side, message))
         return True
 
     def _apply_move(self, move: Move) -> bool:
@@ -147,11 +254,18 @@ class MatchController:
 
         moving_side = self.current_side()
 
-        if not self.position.do_move(move):
-            if self._active_search is not None:
-                self.submit_ai_error(self._active_search, "不正な手です。")
-            else:
-                self._set_status("不正な手です。")
+        try:
+            accepted = self.position.do_move(move)
+        except Exception as exc:
+            if not self.check_timeout():
+                self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR, moving_side, str(exc)))
+            return False
+        if not accepted:
+            if not self.check_timeout():
+                if self._active_search is not None:
+                    self._lose(moving_side, EndReason.ILLEGAL_MOVE)
+                else:
+                    self._set_status("不正な手です。")
             return False
 
         self._active_search = None
@@ -168,16 +282,22 @@ class MatchController:
             return False
 
         self._clock_history.append(clock_snapshot)
+        if self.position.phase == "対局":
+            if self.repetition_history:
+                previous = self.repetition_history.mutual_entry_plies
+                plies = None
+                if is_mutual_entry(self.position):
+                    plies = 0 if previous is None else previous + 1
+                self.repetition_history.append(RepetitionEntry(
+                    len(self.position.move_history), self.position.repetition_key(),
+                    moving_side, self.position.is_in_check(), mutual_entry_plies=plies,
+                ))
+            else:
+                self._seed_repetition_history()
         if self.on_move_played is not None:
             self.on_move_played(moving_side, move)
 
         self._notify_position()
-
-        next_side = self.current_side()
-
-        if self.position.is_checkmate(next_side):
-            self._finish_game()
-            return True
 
         self.state = GameState.READY
         self.start_current_turn()
@@ -185,6 +305,13 @@ class MatchController:
     
     def _side_label(self, side: str) -> str:
         return "先手" if side == "black" else "後手"
+
+    def _seed_repetition_history(self) -> None:
+        if self.position.phase == "対局" and not self.repetition_history:
+            self.repetition_history.append(RepetitionEntry(
+                len(self.position.move_history), self.position.repetition_key(),
+                mutual_entry_plies=0 if is_mutual_entry(self.position) else None,
+            ))
         
     def undo_move(self) -> bool:
         return self.undo_moves(1) > 0
@@ -203,6 +330,8 @@ class MatchController:
 
         undone_count = 0
         was_ended = self.is_ended()
+        if was_ended and len(self.position.get_move_history()) < count:
+            return 0
         oldest_snapshot = None
 
         for _ in range(count):
@@ -219,6 +348,8 @@ class MatchController:
             self._set_status("これ以上戻せません。")
             return 0
 
+        self.repetition_history.truncate(len(self.position.move_history))
+        self._seed_repetition_history()
         self._active_search = None
         if self.match_clock is not None:
             if oldest_snapshot is None:
@@ -227,6 +358,7 @@ class MatchController:
                 self.match_clock.restore_remaining(oldest_snapshot)
         if was_ended:
             self._match_id += 1
+            self.result = None
         self.state = GameState.PREPARING if defer_start else GameState.READY
 
         self._notify_position()
@@ -248,32 +380,86 @@ class MatchController:
         moves = " ".join(move.to_usi() for move in history)
         return f"position startpos moves {moves}"
 
-    def _finish_game(self) -> None:
-        result = self.position.get_game_result()
-
-        if result == "black":
-            message = "先手の勝ちです。"
-        elif result == "white":
-            message = "後手の勝ちです。"
-        elif result == "draw":
-            message = "引き分けです。"
-        else:
-            message = "対局終了です。"
-
-        self._end_game(result, message)
-
-    def _end_game(self, result: str | None, message: str) -> None:
+    def _end_game(self, result: MatchResult) -> None:
         if self.is_ended():
             return
 
+        self.result = result
         self._active_search = None
         self.state = GameState.ENDED
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
-        self._set_status(message)
+        self._set_status(self._result_message(result))
 
         if self.on_game_over is not None:
-            self.on_game_over(result)
+            self.on_game_over(result.outcome.value)
+
+    def _adjudicate(self, reason: EndReason, method: Adjudication | None) -> None:
+        if method in (Adjudication.BLACK_LOSES, Adjudication.WHITE_LOSES):
+            loser = "black" if method == Adjudication.BLACK_LOSES else "white"
+            outcome = MatchOutcome.WHITE_WIN if loser == "black" else MatchOutcome.BLACK_WIN
+            self._end_game(MatchResult(outcome, reason, loser, adjudication=method))
+            return
+        legacy_scoring = method is None and reason == EndReason.MUTUAL_ENTRY and self.end_settings.impasse_scoring_enabled
+        if method != Adjudication.IMPASSE and not legacy_scoring:
+            self._end_game(MatchResult(MatchOutcome.DRAW, reason, adjudication=method))
+            return
+
+        threshold = self.end_settings.impasse_threshold
+        try:
+            decision = adjudicate_impasse(score_impasse(self.position), threshold)
+        except InvalidImpassePosition as exc:
+            decision = ImpasseDecision(threshold, invalid_reason=str(exc))
+        except Exception as exc:
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
+                                       detail=f"持将棋の採点: {exc}"))
+            return
+
+        outcome = MatchOutcome.DRAW
+        if decision.invalid_reason is not None:
+            outcome = MatchOutcome.NO_OUTCOME
+        elif decision.loser is not None:
+            outcome = MatchOutcome.WHITE_WIN if decision.loser == "black" else MatchOutcome.BLACK_WIN
+        self._end_game(MatchResult(outcome, reason, decision.loser, impasse=decision,
+                                   adjudication=method))
+
+    def _result_message(self, result: MatchResult) -> str:
+        side = self._side_label(result.side) if result.side is not None else ""
+        if result.reason == EndReason.INTERRUPTED:
+            return result.detail
+        if result.reason == EndReason.ENGINE_ERROR:
+            return f"{side} AIエラー: {result.detail}"
+        if result.reason == EndReason.INTERNAL_ERROR:
+            return f"{side} 内部処理エラー: {result.detail}"
+        if result.reason == EndReason.NO_LEGAL_MOVE:
+            return f"{side}に合法手がなく、王手されていないため裁定不能です。"
+        if result.reason == EndReason.MUTUAL_PERPETUAL_CHECK:
+            return "双方が連続王手のため、千日手の勝敗は裁定不能です。"
+        if result.reason in (EndReason.REPETITION, EndReason.MUTUAL_ENTRY):
+            label = "千日手" if result.reason == EndReason.REPETITION else "相入玉"
+            if result.impasse is None:
+                if result.outcome == MatchOutcome.DRAW:
+                    return f"{label}。引き分けです。"
+                return f"{label}。{side}負け。{self._side_label(result.outcome.value)}の勝ちです。"
+            decision = result.impasse
+            if decision.invalid_reason is not None:
+                return f"{label}。持将棋の裁定不能: {decision.invalid_reason}"
+            points = decision.points
+            score = f"{label}。持将棋（先手{points.black}点・後手{points.white}点、基準{decision.threshold}点）。"
+            if result.outcome == MatchOutcome.DRAW:
+                return score + "引き分けです。"
+            return score + f"{self._side_label(result.outcome.value)}の勝ちです。"
+        if result.outcome == MatchOutcome.DRAW:
+            return "引き分けです。"
+        winner = self._side_label(result.outcome.value)
+        if result.reason == EndReason.TIMEOUT:
+            return f"{side} 時間切れ。{winner} の勝ちです。"
+        reason = {
+            EndReason.RESIGNATION: f"{side} 投了。",
+            EndReason.ILLEGAL_MOVE: f"{side} 不正な手です。反則負け。",
+            EndReason.PERPETUAL_CHECK: f"{side} 連続王手の千日手。反則負け。",
+        }.get(result.reason, "")
+        return f"{reason}{winner}の勝ちです。"
 
     def _notify_position(self) -> None:
         if self.on_position_changed is not None:
@@ -302,9 +488,4 @@ class MatchController:
     def _finish_timeout(self, loser: str) -> None:
         if self.match_clock is not None:
             self.match_clock.mark_timeout(loser)
-        winner = "white" if loser == "black" else "black"
-        self._end_game(
-            winner,
-            f"{self._side_label(loser)} 時間切れ。"
-            f"{self._side_label(winner)} の勝ちです。",
-        )
+        self._lose(loser, EndReason.TIMEOUT)

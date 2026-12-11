@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from copy import deepcopy
+from typing import TypeAlias
 
 from source.core import rules
 from source.core.move import Move
+
+
+PositionKey: TypeAlias = tuple[
+    tuple[tuple[str, str, bool] | None, ...],
+    tuple[int, ...],
+    tuple[int, ...],
+    str,
+]
+_KEY_SQUARES = tuple(file + rank for file in "654321" for rank in "abcdef")
+_HAND_PIECES = "PLNSGBRK"
 
 
 class Position:
@@ -118,29 +130,53 @@ class Position:
     def get_move_history(self) -> list[Move]:
         return self.move_history.copy()
 
+    def repetition_key(self) -> PositionKey:
+        pieces = (self.board.get(square) for square in _KEY_SQUARES)
+        board = tuple(self._split_piece(piece) if piece is not None else None for piece in pieces)
+        return (
+            board,
+            tuple(self.hands["black"].get(piece, 0) for piece in _HAND_PIECES),
+            tuple(self.hands["white"].get(piece, 0) for piece in _HAND_PIECES),
+            self.side_to_move,
+        )
+
     def get_legal_moves_from(self, square: str) -> list[Move]:
         if self.phase == "配置":
             return []
         return rules.generate_legal_moves_from(self, square)
 
     def get_all_legal_moves(self, side: str | None = None) -> list[Move]:
+        """Legacy board-move-only enumeration."""
         if self.phase == "配置":
             return []
         return rules.get_all_legal_moves(self, side)
 
-    def is_legal_move(self, move: Move) -> bool:
-        if self._is_drop_move(move):
-            return self._is_legal_drop_move(move)
-
-        from_square = getattr(move, "from_square", None)
-        if from_square is None:
-            return False
-
+    def iter_legal_moves(self, side: str | None = None) -> Iterator[Move]:
+        """Enumerate placements or battle moves, including drops."""
+        target = self.side_to_move if side is None else side
         if self.phase == "配置":
-            return False
+            for piece, count in self.hands[target].items():
+                if count > 0:
+                    for square in self.get_legal_drop_squares(piece, target):
+                        yield Move(None, square, drop_piece=piece)
+        else:
+            yield from rules.iter_legal_battle_moves(self, target)
 
-        legal_moves = self.get_legal_moves_from(from_square)
-        return move in legal_moves
+    def get_legal_drop_squares(self, piece: str, side: str | None = None) -> list[str]:
+        target = self.side_to_move if side is None else side
+        if self.phase == "配置":
+            return [
+                square for square in self.board
+                if self._is_legal_placement(Move(None, square, drop_piece=piece), target)
+            ]
+        return rules.get_legal_drop_squares(self, piece, target)
+
+    def is_legal_move(self, move: Move) -> bool:
+        if self.phase == "配置":
+            return self._is_legal_placement(move, self.side_to_move)
+        if move.is_drop:
+            return rules.get_drop_error_message(self, move, self.side_to_move) is None
+        return rules.is_legal_board_move(self, move, self.side_to_move)
 
     def do_move(self, move: Move) -> bool:
         if not self.is_legal_move(move):
@@ -180,22 +216,18 @@ class Position:
         return rules.is_checkmate(self, target_side)
 
     def has_any_legal_moves(self, side: str | None = None) -> bool:
-        return len(self.get_all_legal_moves(side)) > 0
+        return next(self.iter_legal_moves(side), None) is not None
+
+    def is_stalemate(self) -> bool:
+        """Detect a battle position with no legal move and no check."""
+        return self.phase != "配置" and not self.is_in_check() and not self.has_any_legal_moves()
 
     def is_game_over(self) -> bool:
         return self.is_checkmate(self.side_to_move)
 
     def get_game_result(self) -> str | None:
-        if self.is_checkmate("black"):
-            return "white"
-        if self.is_checkmate("white"):
-            return "black"
-
-        if self.phase != "配置":
-            # 将来的に持将棋や千日手等を扱うならここを拡張
-            if not self.has_any_legal_moves("black") or not self.has_any_legal_moves("white"):
-                return "draw"
-
+        if self.is_checkmate(self.side_to_move):
+            return "white" if self.side_to_move == "black" else "black"
         return None
 
     # =========================
@@ -261,35 +293,15 @@ class Position:
 
         return True
 
-    def _is_legal_drop_move(self, move: Move) -> bool:
-        side = self.side_to_move
-        to_square = getattr(move, "to_square", None)
-        drop_piece = self._get_drop_piece(move)
-
-        if to_square is None or drop_piece is None:
-            return False
-
-        if to_square not in self.board:
-            return False
-
-        if self.get_piece_at(to_square) is not None:
-            return False
-
-        hand_piece = self._piece_to_hand_piece(drop_piece)
-        if self.get_hand_count(side, hand_piece) <= 0:
-            return False
-
-        if self.phase == "配置":
-            return self._is_legal_placement_square(side, to_square)
-
-        # rules.py側に詳細な打ち駒判定がある場合はそれを使う
-        if hasattr(rules, "get_drop_error_message"):
-            return rules.get_drop_error_message(self, move, side) is None
-
-        if hasattr(rules, "get_legal_drop_squares"):
-            return to_square in rules.get_legal_drop_squares(self, hand_piece, side)
-
-        return True
+    def _is_legal_placement(self, move: Move, side: str) -> bool:
+        return (
+            move.drop_piece in ("K", "G", "S", "N", "L", "R", "B")
+            and move.from_square is None
+            and not move.promote
+            and move.to_square in self.board
+            and self.get_hand_count(side, move.drop_piece) > 0
+            and self._is_legal_placement_square(side, move.to_square)
+        )
 
     def _is_legal_placement_square(self, side: str, square: str) -> bool:
         if self.get_piece_at(square) is not None:

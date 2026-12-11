@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from source.controller.end_settings import Adjudication, EndSettings
 from source.engine.search_limits import (
     DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES,
     FIXED_WORK_MODES,
@@ -79,6 +80,7 @@ class MatchSettingDialog(QDialog):
         left_layout.addStretch()
 
         right_layout.addWidget(self._create_time_group())
+        right_layout.addWidget(self._create_end_group())
         right_layout.addWidget(self._create_match_option_group())
         right_layout.addWidget(self._create_continuous_group())
         right_layout.addStretch()
@@ -451,6 +453,81 @@ class MatchSettingDialog(QDialog):
 
         return group
 
+    def _create_end_group(self) -> QGroupBox:
+        group = QGroupBox("終局条件")
+        layout = QGridLayout(group)
+        self.repetition_adjudication_combo = QComboBox()
+        self.mutual_entry_adjudication_combo = QComboBox()
+        for combo in (self.repetition_adjudication_combo, self.mutual_entry_adjudication_combo):
+            for method in Adjudication:
+                combo.addItem(method.value, method)
+            combo.currentIndexChanged.connect(self._refresh_end_state)
+        self.mutual_entry_check = QCheckBox("相入玉による自動終局")
+        self.mutual_entry_plies_edit = QLineEdit("20")
+        self.impasse_scoring_check = QCheckBox("持将棋の点数判定")
+        self.impasse_threshold_edit = QLineEdit("14")
+        self.restart_mode_combo = QComboBox()
+        self.restart_mode_combo.addItem("確認", False)
+        self.restart_mode_combo.addItem("自動", True)
+        self.restart_limit_edit = QLineEdit("3")
+        self.end_error_label = QLabel()
+        self.end_error_label.setWordWrap(True)
+        layout.addWidget(QLabel("千日手（同一局面4回）"), 0, 0)
+        layout.addWidget(self.repetition_adjudication_combo, 0, 1)
+        layout.addWidget(self.mutual_entry_check, 1, 0, 1, 2)
+        layout.addWidget(QLabel("相入玉の継続手数"), 2, 0)
+        layout.addWidget(self.mutual_entry_plies_edit, 2, 1)
+        layout.addWidget(QLabel("相入玉の裁定"), 3, 0)
+        layout.addWidget(self.mutual_entry_adjudication_combo, 3, 1)
+        layout.addWidget(self.impasse_scoring_check, 4, 0, 1, 2)
+        layout.addWidget(QLabel("持将棋の基準点"), 5, 0)
+        layout.addWidget(self.impasse_threshold_edit, 5, 1)
+        layout.addWidget(QLabel("指し直しの開始"), 6, 0)
+        layout.addWidget(self.restart_mode_combo, 6, 1)
+        layout.addWidget(QLabel("自動指し直しの上限"), 7, 0)
+        layout.addWidget(self.restart_limit_edit, 7, 1)
+        layout.addWidget(self.end_error_label, 8, 0, 1, 2)
+        self.mutual_entry_check.toggled.connect(self._refresh_end_state)
+        self.impasse_scoring_check.toggled.connect(self._refresh_end_state)
+        self.restart_mode_combo.currentIndexChanged.connect(self._refresh_end_state)
+        self._refresh_end_state()
+        return group
+
+    def _refresh_end_state(self) -> None:
+        mutual = self.mutual_entry_check.isChecked()
+        scoring = self.impasse_scoring_check.isChecked()
+        self.mutual_entry_plies_edit.setEnabled(mutual)
+        self.mutual_entry_adjudication_combo.setEnabled(mutual)
+        self.impasse_threshold_edit.setEnabled(scoring)
+        for combo in (self.repetition_adjudication_combo, self.mutual_entry_adjudication_combo):
+            row = combo.findData(Adjudication.IMPASSE)
+            combo.model().item(row).setEnabled(scoring)
+        restart = self.repetition_adjudication_combo.currentData().restarts or (
+            mutual and self.mutual_entry_adjudication_combo.currentData().restarts
+        )
+        self.restart_mode_combo.setEnabled(restart)
+        self.restart_limit_edit.setEnabled(restart and bool(self.restart_mode_combo.currentData()))
+        self.end_error_label.clear()
+
+    def _get_end_settings(self) -> dict[str, object]:
+        settings = {
+            "mutual_entry_enabled": self.mutual_entry_check.isChecked(),
+            "impasse_scoring_enabled": self.impasse_scoring_check.isChecked(),
+            "repetition_adjudication": self.repetition_adjudication_combo.currentData(),
+            "mutual_entry_adjudication": self.mutual_entry_adjudication_combo.currentData(),
+        }
+        if self.restart_mode_combo.isEnabled():
+            settings["automatic_restart"] = self.restart_mode_combo.currentData()
+        for key, field, label, maximum in (
+            ("mutual_entry_plies", self.mutual_entry_plies_edit, "相入玉の継続手数", 10000),
+            ("impasse_threshold", self.impasse_threshold_edit, "持将棋の基準点", 15),
+            ("restart_limit", self.restart_limit_edit, "自動指し直しの上限", 100),
+        ):
+            if field.isEnabled():
+                settings[key] = self._read_search_integer(field, label, 1, maximum)
+        EndSettings.from_mapping(settings)
+        return settings
+
     def _create_match_option_group(self) -> QGroupBox:
         group = QGroupBox("対局オプション")
         layout = QGridLayout()
@@ -695,6 +772,12 @@ class MatchSettingDialog(QDialog):
 
     def accept(self) -> None:
         try:
+            self._get_end_settings()
+        except ValueError as exc:
+            self.end_error_label.setText(str(exc))
+            self._settings_scroll_area.ensureWidgetVisible(self.end_error_label)
+            return
+        try:
             self._get_search_settings(self._time_mode())
         except ValueError as exc:
             self.search_error_label.setText(str(exc))
@@ -824,6 +907,7 @@ class MatchSettingDialog(QDialog):
 
         return {
             **self._get_search_settings(time_mode),
+            **self._get_end_settings(),
             "black_player": "AI" if self.black_engine_radio.isChecked() else "Human",
             "black_name": self.black_name_edit.text().strip(),
             "black_engine_path": self.black_engine_combo.currentText().strip(),

@@ -42,6 +42,23 @@ class SearchDeadlineTest(unittest.TestCase):
     def commands(self, worker):
         return [call.args[0] for call in worker._process.send_line.call_args_list]
 
+    def test_resignation_obeys_communication_deadline(self):
+        for offset in (-1, 0, 1):
+            with self.subTest(offset=offset):
+                worker = self.new_worker()
+                resigned = Mock()
+                worker.resigned.connect(resigned)
+                worker.search(SEARCH)
+                self.monotonic_ns.return_value = 47_000 * NS_PER_MS + offset
+                worker._on_stdout("bestmove resign")
+                if offset < 0:
+                    resigned.assert_called_once_with(SEARCH.request)
+                    self.assertEqual(self.errors, [])
+                else:
+                    resigned.assert_not_called()
+                    self.assertEqual(self.errors, [(SEARCH.request, "USI 応答期限切れ: SEARCHING")])
+                self.assertEqual(self.moves, [])
+
     def test_request_timeout_is_measured_from_go_and_accepts_a_response_after_30_seconds(self):
         worker = self.new_worker()
 

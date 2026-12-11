@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from source.controller.match_controller import SearchRequest
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
-from source.engine.usi_parser import ResponseKind, USIParser, move_from_usi
+from source.engine.usi_parser import BestMoveKind, ResponseKind, USIParser
 from source.engine.usi_process import USIProcess
 
 
@@ -50,6 +50,7 @@ class EngineSearch:
 class AIWorker(QObject):
     ready = Signal(int)
     move_ready = Signal(object, object)
+    resigned = Signal(object)
     search_stopped = Signal(object)
     search_rejected = Signal(object, str)
     info = Signal(object, str)
@@ -74,6 +75,7 @@ class AIWorker(QObject):
         self.state = EngineState.CREATED
         self._closing_requested = closing_requested
         self._active_search: EngineSearch | None = None
+        self._resignation_reported = False
         self._closing = False
         self._gameover_result: str | None = None
         self._reported_failure = False
@@ -116,6 +118,7 @@ class AIWorker(QObject):
             return
 
         self._active_search = search
+        self._resignation_reported = False
         self._transition(EngineState.SEARCHING)
         if not self._send(search.position_command):
             return
@@ -251,15 +254,21 @@ class AIWorker(QObject):
                 self.search_stopped.emit(search.request)
             return
 
-        try:
-            move = move_from_usi(parts[0])
-        except ValueError as exc:
-            self._fail(str(exc))
+        response = USIParser.parse_bestmove(text)
+        if response.kind == BestMoveKind.WIN:
+            self._fail("未対応のUSI応答: bestmove win")
+            return
+        if response.kind == BestMoveKind.INVALID:
+            self._fail(f"Invalid bestmove response: {text}")
             return
 
         self._active_search = None
         self._transition(EngineState.READY)
-        self.move_ready.emit(search.request, move)
+        if response.kind == BestMoveKind.RESIGN:
+            self._resignation_reported = True
+            self.resigned.emit(search.request)
+        else:
+            self.move_ready.emit(search.request, response.move)
 
     @Slot(str)
     def _on_stderr(self, line: str) -> None:
@@ -305,6 +314,8 @@ class AIWorker(QObject):
         if self._reported_failure:
             return
         self._reported_failure = True
+        if self._resignation_reported and self._gameover_result is None:
+            self._log(f"gameover 未送信: 投了応答後のエンジン異常: {message}")
         request = self._active_search.request if self._active_search is not None else None
         identifiers = f" (match_id={request.match_id}, search_id={request.search_id})" if request else ""
         self._log(f"通信エラー: {message}{identifiers}")
@@ -360,6 +371,8 @@ class AIWorker(QObject):
 
     @Slot(int, object)
     def _on_process_finished(self, code: int, status: object) -> None:
+        if self.state == EngineState.QUITTING and self._resignation_reported and code != 0:
+            self._log(f"投了後のエンジン回収: {status.name}, exit_code={code}")
         if self.state not in (EngineState.QUITTING, EngineState.FINISHED):
             message = f"エンジンが予期せず終了しました: {status.name}, exit_code={code}"
             if self.state in (EngineState.STOPPING, EngineState.AWAITING_SHUTDOWN):

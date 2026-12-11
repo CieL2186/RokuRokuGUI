@@ -14,14 +14,16 @@ from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer
+from source.controller.end_settings import Adjudication
 from source.controller.match_clock import MatchClock
-from source.controller.match_controller import GameState, MatchController, SearchRequest
+from source.controller.match_controller import EndReason, GameState, MatchController, MatchOutcome, SearchRequest
 from source.core.move import Move
 from source.core.position import Position
 from source.engine.ai_worker import AIWorker, EngineSearch, EngineState, EngineTimeouts
 from source.engine.search_limits import SearchMode, SearchSettings
 from source.engine.usi_process import USIProcess
 from source.gui.main_window import MainWindow
+from test_impasse import contested_position
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "usi_engine.py"
@@ -313,7 +315,8 @@ class EngineCommunicationTest(unittest.TestCase):
                 self.assertFalse(window.controller.white_player.is_busy)
                 self.assertEqual(window.controller.position.get_move_history(), moves_at_close)
 
-    def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, stop_ms=1000, **settings):
+    def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, stop_ms=1000,
+                        position=None, **settings):
         window = MainWindow()
         window.show()
         controller = window.controller
@@ -333,13 +336,17 @@ class EngineCommunicationTest(unittest.TestCase):
         factory = patch("source.controller.game_controller.AIWorker", worker_factory)
         factory.start()
         self.addCleanup(factory.stop)
-        controller.new_game_from_settings({
+        match_settings = {
             "black_player": "AI" if black else "Human",
             "white_player": "AI" if white else "Human",
             "black_engine_path": PYTHON,
             "white_engine_path": PYTHON,
             **settings,
-        })
+        }
+        if position is None:
+            controller.new_game_from_settings(match_settings)
+        else:
+            controller._request_new_game(match_settings, position)
         return window, controller, logs
 
     def release_file(self):
@@ -842,6 +849,340 @@ class EngineCommunicationTest(unittest.TestCase):
         finally:
             window.close()
             self.wait_until(lambda: not window.isVisible())
+
+    def test_resign_notifies_each_engine_and_reaps_once(self):
+        for loser in ("black", "white"):
+            with self.subTest(loser=loser):
+                black, white = ("resign", "normal") if loser == "black" else ("normal", "resign")
+                window, controller, logs = self.start_gui_match(black, white, time_mode="none")
+                match = controller.match_controller
+                self.assertFalse(window.resign_action.isEnabled())
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+                self.assertEqual(match.result.side, loser)
+                self.assertEqual(len(match.position.get_move_history()), int(loser == "white"))
+                for side in ("black", "white"):
+                    outcome = "lose" if side == loser else "win"
+                    self.assertEqual(logs.count(f"[{side}] > gameover {outcome}"), 1)
+                    self.assertEqual(logs.count(f"[{side}] > quit"), 1)
+
+    def test_resignation_followed_by_process_exit_keeps_result(self):
+        _, controller, logs = self.start_gui_match("resign_exit", None, time_mode="none")
+        match = controller.match_controller
+        self.wait_until(lambda: match.is_ended() and not controller._engines)
+        self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+        self.assertEqual(match.result.outcome, MatchOutcome.WHITE_WIN)
+        self.assertTrue(any("gameover 未送信" in line or line == "[black] > gameover lose" for line in logs))
+        self.assertEqual(sum(line.startswith("[対局終了]") for line in logs), 1)
+
+    def test_exit_before_gui_delivery_records_unsent_gameover(self):
+        release = self.release_file()
+        finished = Event()
+        finish = AIWorker._finish
+
+        def observe_finish(worker):
+            finish(worker)
+            finished.set()
+
+        with patch.object(AIWorker, "_finish", observe_finish):
+            _, controller, logs = self.start_gui_match("gated_resign_exit", None, release=release, time_mode="none")
+            match = controller.match_controller
+            self.wait_until(lambda: match.state == GameState.WAIT_AI)
+            release.touch()
+            self.assertTrue(finished.wait(4))
+            self.assertIsNone(match.result)
+            self.wait_until(lambda: match.is_ended() and not controller._engines)
+        self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+        self.assertTrue(any("gameover 未送信" in line for line in logs))
+        self.assertNotIn("[black] > gameover lose", logs)
+
+    def test_gui_clock_expires_before_queued_resignation_is_delivered(self):
+        gui_time = Mock(return_value=0.0)
+        published = Event()
+        allow_response = Event()
+        handle_bestmove = AIWorker._on_bestmove
+
+        def observe_bestmove(worker, text):
+            if text == "resign":
+                allow_response.wait(4)
+            handle_bestmove(worker, text)
+            if text == "resign":
+                published.set()
+
+        with (patch.object(AIWorker, "_on_bestmove", observe_bestmove),
+              patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
+            window, controller, logs = self.start_gui_match(
+                "resign", None, time_mode="byoyomi", lose_on_time=True, black_byoyomi_ms=100,
+            )
+            window.clock_timer.stop()
+            match = controller.match_controller
+            self.wait_until(lambda: match.state == GameState.WAIT_AI)
+            allow_response.set()
+            self.assertTrue(published.wait(3))
+            gui_time.return_value = 0.101
+            self.wait_until(lambda: match.is_ended() and not controller._engines)
+            self.assertEqual(match.result.reason, EndReason.TIMEOUT)
+            self.assertEqual(logs.count("[black] > gameover lose"), 1)
+            self.assertEqual(len(match.position.get_move_history()), 0)
+
+    def test_stop_resignation_does_not_replace_ending(self):
+        for operation in ("interrupt", "new", "close"):
+            with self.subTest(operation=operation):
+                window, controller, logs = self.start_gui_match("stop_resign", None, time_mode="none")
+                match = controller.match_controller
+                self.wait_until(lambda: any("> go " in line for line in logs))
+                if operation == "interrupt":
+                    controller.interrupt_match()
+                elif operation == "new":
+                    controller.new_game_from_settings({"time_mode": "none"})
+                else:
+                    window.close()
+                self.wait_until(lambda: not controller._engines)
+                if operation == "new":
+                    self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+                    self.assertIsNone(match.result)
+                else:
+                    self.assertEqual(match.result.reason, EndReason.INTERRUPTED)
+                self.assertEqual(len(match.position.get_move_history()), 0)
+                self.assertTrue(any("< bestmove resign" in line for line in logs))
+                self.assertFalse(any("> gameover " in line for line in logs))
+
+    def test_legal_format_and_technical_errors_have_different_outcomes(self):
+        for mode in ("illegal", "out_of_board", "win"):
+            with self.subTest(mode=mode):
+                _, controller, logs = self.start_gui_match(mode, "normal", time_mode="none")
+                match = controller.match_controller
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(len(match.position.get_move_history()), 0)
+                if mode == "illegal":
+                    self.assertEqual(match.result.reason, EndReason.ILLEGAL_MOVE)
+                    self.assertEqual(match.result.outcome, MatchOutcome.WHITE_WIN)
+                    self.assertEqual(logs.count("[black] > gameover lose"), 1)
+                    self.assertEqual(logs.count("[white] > gameover win"), 1)
+                else:
+                    self.assertEqual(match.result.reason, EndReason.ENGINE_ERROR)
+                    self.assertEqual(match.result.outcome, MatchOutcome.NO_OUTCOME)
+                    self.assertFalse(any("> gameover " in line for line in logs))
+
+    def test_undo_after_ai_resignation_starts_new_engine(self):
+        window, controller, logs = self.start_gui_match("resign_after_two", None, time_mode="none")
+        match = controller.match_controller
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.assertTrue(window.resign_action.isEnabled())
+        old_player = controller._engines["black"]
+        before_id = match._match_id
+        self.assertTrue(match.submit_move(Move(None, "6a", drop_piece="K")))
+        self.assertFalse(window.resign_action.isEnabled())
+        self.wait_until(lambda: match.is_ended())
+        self.assertEqual(match.result.reason, EndReason.RESIGNATION)
+        self.assertEqual(len(match.position.get_move_history()), 2)
+        controller.undo_move()
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN and match._match_id != before_id)
+        self.assertIsNone(match.result)
+        self.assertEqual(len(match.position.get_move_history()), 1)
+        self.assertIsNot(controller._engines["black"], old_player)
+        self.assertFalse(old_player.is_busy)
+        self.assertEqual(logs.count("[black] > gameover lose"), 1)
+
+    def test_mutual_entry_notifies_outcomes_and_reaps(self):
+        for pawns, outcomes in ((4, ("lose", "win")), (6, ("draw", "draw")),
+                                (8, ("win", "lose")), (None, (None, None))):
+            with self.subTest(pawns=pawns):
+                position = contested_position(pawns if pawns is not None else 6)
+                if pawns is None:
+                    position.hands["black"].update(P=7, G=0)
+                _, controller, logs = self.start_gui_match(
+                    "impasse_black", "impasse_white", position=position, time_mode="none",
+                    mutual_entry_enabled=True, mutual_entry_plies=2, impasse_scoring_enabled=True,
+                )
+                match = controller.match_controller
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(match.result.reason, EndReason.MUTUAL_ENTRY)
+                self.assertEqual(len(position.move_history), 2)
+                self.assertIsNone(match.match_clock.current_side)
+                self.assertEqual(sum(" > go " in line for line in logs), 2)
+                for side, outcome in zip(("black", "white"), outcomes):
+                    notices = [line for line in logs if line.startswith(f"[{side}] > gameover ")]
+                    self.assertEqual(notices, [] if outcome is None else [f"[{side}] > gameover {outcome}"])
+                    self.assertEqual(logs.count(f"[{side}] > quit"), 1)
+
+    def test_mutual_entry_two_ply_undo_restores_clock_and_end_settings(self):
+        position = contested_position()
+        _, controller, _ = self.start_gui_match(
+            None, "impasse_white", position=position, time_mode="increment",
+            black_main_time_min=1, white_main_time_min=1,
+            black_increment_ms=100, white_increment_ms=100, lose_on_time=True,
+            mutual_entry_enabled=True, mutual_entry_plies=2, impasse_scoring_enabled=True,
+        )
+        match = controller.match_controller
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        old_engine = controller._engines["white"]
+        settings = match.end_settings
+        baseline = (position.get_board(), position.get_hands(), match.match_clock.snapshot_remaining())
+        self.assertTrue(match.submit_move(Move("6b", "5b")))
+        self.wait_until(lambda: match.is_ended() and not controller._engines)
+        before_id = match._match_id
+        controller.undo_move()
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN and match._match_id > before_id)
+        self.assertEqual((position.get_board(), position.get_hands(), match.match_clock.snapshot_remaining()),
+                         baseline)
+        self.assertIs(match.end_settings, settings)
+        self.assertEqual(match.repetition_history.mutual_entry_plies, 0)
+        self.assertEqual(match.repetition_history.occurrences(position.repetition_key()), (0,))
+        self.assertIsNot(controller._engines["white"], old_engine)
+        self.assertTrue(match.submit_move(Move("6b", "5b")))
+        self.wait_until(lambda: match.is_ended() and not controller._engines)
+        self.assertEqual(match.result.reason, EndReason.MUTUAL_ENTRY)
+
+    def test_invalid_end_settings_and_copy_during_reap(self):
+        _, controller, logs = self.start_gui_match("hold", None, time_mode="none")
+        match = controller.match_controller
+        self.wait_until(lambda: any("> go " in line for line in logs))
+        old_id = match._match_id
+        request = match._active_search
+        with self.assertRaises(ValueError):
+            controller.new_game_from_settings({"impasse_threshold": True})
+        self.assertEqual(match._match_id, old_id)
+        self.assertEqual(match._active_search, request)
+        self.assertIsNone(match.result)
+        settings = {"mutual_entry_enabled": True, "mutual_entry_plies": 5}
+        controller.new_game_from_settings(settings)
+        settings["mutual_entry_plies"] = 1000
+        self.wait_until(lambda: match._match_id != old_id and match.state == GameState.WAIT_HUMAN)
+        self.assertEqual(match.end_settings.mutual_entry_plies, 5)
+        controller.new_game_from_settings({})
+        self.assertFalse(match.end_settings.mutual_entry_enabled)
+
+    def test_automatic_rematch_limit_and_repeated_real_engine_reaping(self):
+        _, controller, logs = self.start_gui_match(
+            "repetition", "repetition", time_mode="none", automatic_restart=True, restart_limit=3,
+            repetition_adjudication=Adjudication.RESTART,
+        )
+        match = controller.match_controller
+        old_players = []
+        completed = match.on_game_over
+
+        def observe(result):
+            old_players.extend(controller._engines.values())
+            completed(result)
+
+        match.on_game_over = observe
+        self.wait_until(lambda: len(controller.finished_matches) == 3 and match.is_ended()
+                        and not controller._engines and not controller.rematch_pending)
+        records = controller.finished_matches
+        self.assertEqual(controller._automatic_restarts, 3)
+        self.assertEqual(len({record.series_id for record in records}), 1)
+        self.assertEqual([record.plies for record in records], [28, 28, 28])
+        self.assertEqual(len({record.match_id for record in records} | {match._match_id}), 4)
+        self.assertEqual(len(old_players), 8)
+        self.assertTrue(all(not player.is_busy for player in old_players))
+        self.assertIn("上限", controller._status_text)
+        for side in ("black", "white"):
+            self.assertEqual(logs.count(f"[{side}] > gameover draw"), 4)
+            self.assertEqual(logs.count(f"[{side}] > quit"), 4)
+        old = SearchRequest(records[-1].match_id, match._search_id, "black")
+        self.assertFalse(match.submit_ai_move(old, Move(None, "6f", drop_piece="K")))
+        controller.new_game_from_settings({})
+        self.assertEqual(controller.finished_matches, ())
+        self.assertEqual(controller._automatic_restarts, 0)
+
+    def test_rematch_cannot_start_during_reaping_and_user_actions_win(
+        self, operations=("cancel", "undo", "new", "close"),
+    ):
+        for operation in operations:
+            with self.subTest(operation=operation):
+                reached_quit, release_quit = Event(), Event()
+                send_quit = AIWorker._send_quit
+
+                def delay_quit(worker):
+                    reached_quit.set()
+                    release_quit.wait(4)
+                    send_quit(worker)
+
+                with patch.object(AIWorker, "_send_quit", delay_quit):
+                    window, controller, _ = self.start_gui_match(
+                        "repetition", "repetition", time_mode="none", automatic_restart=True,
+                        repetition_adjudication=Adjudication.RESTART,
+                    )
+                    match = controller.match_controller
+                    try:
+                        self.wait_until(reached_quit.is_set)
+                        old_id = match._match_id
+                        request = controller._pending_rematch
+                        self.assertIsNotNone(request)
+                        self.assertFalse(controller._can_start_rematch(request))
+                        if operation == "new":
+                            controller.new_game_from_settings({})
+                        elif operation == "undo":
+                            controller.undo_move()
+                        elif operation == "close":
+                            window.close()
+                        else:
+                            controller.interrupt_match()
+                        self.assertFalse(controller.rematch_pending)
+                    finally:
+                        release_quit.set()
+                    if operation == "undo":
+                        # The fixture plays the same final move again after undo.
+                        self.wait_until(lambda: match._match_id > old_id)
+                        self.assertEqual(controller.finished_matches, ())
+                        window.close()
+                        self.wait_until(lambda: not controller._engines)
+                    else:
+                        self.wait_until(lambda: not controller._engines)
+                        self.assertEqual(controller.finished_matches, ())
+                        if operation != "new":
+                            self.assertEqual(match.result.outcome, MatchOutcome.DRAW)
+
+    def test_forced_rematch_reaping_and_next_engine_start_failure_keep_old_result(self):
+        _, controller, logs = self.start_gui_match(
+            "repetition_ignore_quit", "repetition", time_mode="none", automatic_restart=True,
+            repetition_adjudication=Adjudication.RESTART,
+        )
+        match = controller.match_controller
+        begin = controller._begin_new_game
+        old_players = tuple(controller._engines.values())
+
+        def fail_next_engine(settings, *args, **kwargs):
+            self.assertTrue(all(not player.is_busy for player in old_players))
+            self.assertTrue(any("quit timeout. kill process." in line for line in logs))
+            return begin(settings | {"black_engine_path": str(FIXTURE / "missing.exe")}, *args, **kwargs)
+
+        with patch.object(controller, "_begin_new_game", side_effect=fail_next_engine):
+            self.wait_until(lambda: controller.finished_matches and match.is_ended() and not controller._engines)
+        record, = controller.finished_matches
+        self.assertEqual(record.result.reason, EndReason.REPETITION)
+        self.assertEqual(record.result.outcome, MatchOutcome.DRAW)
+        self.assertEqual(record.plies, 28)
+        self.assertNotEqual(match._match_id, record.match_id)
+        self.assertEqual(match.result.reason, EndReason.ENGINE_ERROR)
+
+    def test_repetition_results_are_reported_once_and_engines_reap(self):
+        for mode, reason, plies, outcomes in (
+            ("repetition", EndReason.REPETITION, 28, ("draw", "draw")),
+            ("perpetual_check", EndReason.PERPETUAL_CHECK, 117, ("win", "lose")),
+        ):
+            with self.subTest(mode=mode):
+                _, controller, logs = self.start_gui_match(mode, mode, time_mode="none")
+                match = controller.match_controller
+                players = tuple(controller._engines.values())
+                self.wait_until(lambda: match.is_ended() and not controller._engines)
+                self.assertEqual(match.result.reason, reason)
+                self.assertEqual(len(match.position.move_history), plies)
+                self.assertEqual(sum(" > go " in line for line in logs), plies)
+                self.assertEqual(sum(line.startswith("[対局終了]") for line in logs), 1)
+                self.assertIsNone(match.match_clock.current_side)
+                self.assertTrue(all(not player.is_busy for player in players))
+                result = match.result
+                entries = len(match.repetition_history)
+                loser_turn = SearchRequest(match._match_id, match._search_id, match.current_side())
+                self.assertFalse(match.submit_ai_resignation(loser_turn))
+                self.assertFalse(match.submit_ai_move(loser_turn, Move(None, "1a", drop_piece="P")))
+                self.assertIs(match.result, result)
+                self.assertEqual(len(match.repetition_history), entries)
+                for side, outcome in zip(("black", "white"), outcomes):
+                    self.assertEqual(logs.count(f"[{side}] > gameover {outcome}"), 1)
+                    self.assertEqual(logs.count(f"[{side}] > quit"), 1)
 
     def test_normal_termination_notifies_winner_and_loser_once(self):
         for loser, expected_moves in (("white", 1), ("black", 2)):

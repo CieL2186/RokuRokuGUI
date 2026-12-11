@@ -42,11 +42,13 @@ class GameController:
         promotion_clear_callback: Callable[[], None] | None = None,
         debug_log_callback: Callable[[str], None] | None = None,
         confirm_rematch: Callable[[str, Adjudication], bool] | None = None,
+        turn_side_callback: Callable[[str], None] | None = None,
     ) -> None:
         self._board_widget = board_widget
         self._move_list_widget = move_list_widget
         self._status_callback = status_callback
         self._turn_callback = turn_callback
+        self._turn_side_callback = turn_side_callback
         self._phase_callback = phase_callback
         self._hands_callback = hands_callback
         self._hand_selection_callback = hand_selection_callback
@@ -477,8 +479,16 @@ class GameController:
         if hasattr(self._board_widget, "set_board"):
             self._board_widget.set_board(position.get_board())
 
+        if hasattr(self._board_widget, "set_last_move"):
+            last_move = position.move_history[-1] if position.move_history and not self._switching_match else None
+            self._board_widget.set_last_move(last_move)
+
+        side = position.get_side_to_move()
         if self._turn_callback is not None:
-            self._turn_callback(f"手番: {self._side_text(position.get_side_to_move())}")
+            self._turn_callback(f"手番: {self._side_text(side)}")
+
+        if self._turn_side_callback is not None:
+            self._turn_side_callback(side)
 
         if self._phase_callback is not None:
             self._phase_callback(f"フェーズ: {position.get_phase()}")

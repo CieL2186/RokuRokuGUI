@@ -1,69 +1,47 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from pathlib import Path
 
-from PySide6.QtCore import QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import (
-    QColor,
-    QFont,
-    QMouseEvent,
-    QPainter,
-    QPaintEvent,
-    QPen,
-    QPixmap,
-    QTransform,
-)
+from PySide6.QtCore import QLineF, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
+
+from source.core.move import Move
+from source.gui import board_geometry as geometry
+from source.gui.board_images import BoardImages, draw_pixmap
 
 
 class BoardWidget(QWidget):
-    """66将棋の盤面表示用ウィジェット。"""
+    """Draw board data and emit logical squares for pointer input."""
 
     square_clicked = Signal(str)
+    BOARD_SIZE = geometry.BOARD_SIZE
 
-    BOARD_SIZE = 6
-    LABEL_MARGIN_LEFT = 28
-    LABEL_MARGIN_TOP = 30
-    LABEL_MARGIN_RIGHT = 36
-    LABEL_MARGIN_BOTTOM = 28
-    DEFAULT_SQUARE_SIZE = 64
-    CELL_HEIGHT_RATIO = 1.05
-
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, images: BoardImages | None = None) -> None:
         super().__init__(parent)
-
-        self._board: dict[str, str | None] = self.create_empty_board()
+        self._board = self.create_empty_board()
         self._selected_square: str | None = None
         self._highlight_squares: set[str] = set()
+        self._last_move: Move | None = None
         self._flipped = False
-
-        base_dir = Path(__file__).resolve().parents[1]
-        self._assets_dir = base_dir / "assets"
-        self._board_pixmap = QPixmap(str(self._assets_dir / "board" / "66board.png"))
-        self._piece_pixmaps: dict[str, QPixmap] = {}
-
+        self._display_transform: geometry.DisplayTransform | None = None
+        self._images = images if images is not None else BoardImages()
+        self._board_pixmap = self._images.get("board/66board.png")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(self.minimumSizeHint())
         self.setMouseTracking(True)
 
     def sizeHint(self) -> QSize:
-        board_w = self.BOARD_SIZE * self.DEFAULT_SQUARE_SIZE
-        board_h = int(board_w * self.CELL_HEIGHT_RATIO)
+        return QSize(geometry.BOARD_WIDTH, round(geometry.BOARD_HEIGHT))
 
-        return QSize(
-            self.LABEL_MARGIN_LEFT + board_w + self.LABEL_MARGIN_RIGHT,
-            self.LABEL_MARGIN_TOP + board_h + self.LABEL_MARGIN_BOTTOM,
-        )
+    def set_display_transform(self, transform: geometry.DisplayTransform) -> None:
+        if self._display_transform != transform:
+            self._display_transform = transform
+            self.update()
 
-    def minimumSizeHint(self) -> QSize:
-        board_w = self.BOARD_SIZE * self.DEFAULT_SQUARE_SIZE
-        board_h = int(board_w * self.CELL_HEIGHT_RATIO)
-
-        return QSize(
-            self.LABEL_MARGIN_LEFT + board_w + self.LABEL_MARGIN_RIGHT,
-            self.LABEL_MARGIN_TOP + board_h + self.LABEL_MARGIN_BOTTOM,
-        )
+    def _transform(self) -> geometry.DisplayTransform:
+        if self._display_transform is not None:
+            return self._display_transform
+        return geometry.fit_transform(QRectF(self.rect()), geometry.BOARD_WIDTH, geometry.BOARD_HEIGHT)
 
     def set_board(self, board: dict[str, str | None]) -> None:
         self._board = board.copy()
@@ -71,430 +49,186 @@ class BoardWidget(QWidget):
         self.update()
 
     def set_selected_square(self, square: str | None) -> None:
-        self._selected_square = square
-        self.update()
+        if square != self._selected_square:
+            self._selected_square = square
+            self.update()
 
     def set_highlight_squares(self, squares: Iterable[str]) -> None:
-        self._highlight_squares = set(squares)
-        self.update()
+        highlights = set(squares)
+        if highlights != self._highlight_squares:
+            self._highlight_squares = highlights
+            self.update()
 
     def set_legal_target_squares(self, squares: Iterable[str]) -> None:
         self.set_highlight_squares(squares)
 
-    def set_flipped(self, flipped: bool) -> None:
-        if self._flipped == flipped:
-            return
+    def set_last_move(self, move: Move | None) -> None:
+        if move != self._last_move:
+            self._last_move = move
+            self.update()
 
-        self._flipped = flipped
-        self.update()
+    @property
+    def last_move_squares(self) -> tuple[str, ...]:
+        if self._last_move is None:
+            return ()
+        if self._last_move.from_square is None:
+            return (self._last_move.to_square,)
+        return self._last_move.from_square, self._last_move.to_square
+
+    def set_flipped(self, flipped: bool) -> None:
+        if self._flipped != flipped:
+            self._flipped = flipped
+            self.update()
 
     def is_flipped(self) -> bool:
         return self._flipped
 
     def clear_selection(self) -> None:
-        self._selected_square = None
-        self._highlight_squares.clear()
-        self.update()
+        self.set_selected_square(None)
+        self.set_highlight_squares(())
 
-    def get_square_at_position(self, x: int, y: int) -> str | None:
-        board_rect = self._board_rect()
-        if not board_rect.contains(x, y):
-            return None
+    def get_square_at_position(self, x: float, y: float) -> str | None:
+        point = self._transform().to_base(x, y)
+        return geometry.square_at(point, self._flipped) if point is not None else None
 
-        square_w = self._square_width()
-        square_h = self._square_height()
-
-        view_col = int((x - board_rect.left()) // square_w)
-        view_row = int((y - board_rect.top()) // square_h)
-
-        if not (0 <= view_col < self.BOARD_SIZE and 0 <= view_row < self.BOARD_SIZE):
-            return None
-
-        row, col = self._view_to_board_index(view_row, view_col)
-        return self._index_to_square(row, col)
-
+    def get_square_rect_f(self, square: str) -> QRectF | None:
+        rect = geometry.square_rect(square, self._flipped)
+        transform = self._transform()
+        return transform.map_rect(rect) if rect is not None and transform.scale > 0 else None
 
     def get_square_rect(self, square: str) -> QRect | None:
-        pos = self._square_to_index(square)
-        if pos is None:
-            return None
-
-        row, col = pos
-        view_row, view_col = self._board_to_view_index(row, col)
-
-        board_rect = self._board_rect()
-        square_w = self._square_width()
-        square_h = self._square_height()
-
-        rect = QRectF(
-            board_rect.left() + view_col * square_w,
-            board_rect.top() + view_row * square_h,
-            square_w,
-            square_h,
-        )
-        return rect.toRect()
-
+        rect = self.get_square_rect_f(square)
+        return rect.toRect() if rect is not None else None
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() != Qt.MouseButton.LeftButton:
-            super().mousePressEvent(event)
-            return
-
-        square = self.get_square_at_position(
-            int(event.position().x()),
-            int(event.position().y()),
-        )
-        if square is not None:
-            self.square_clicked.emit(square)
-
+        if event.button() == Qt.MouseButton.LeftButton:
+            point = event.position()
+            square = self.get_square_at_position(point.x(), point.y())
+            if square is not None:
+                self.square_clicked.emit(square)
         super().mousePressEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-
-        self._draw_background(painter)
-        self._draw_board(painter)
-        self._draw_labels(painter)
-        self._draw_highlights(painter)
-        self._draw_pieces(painter)
-
+        painter.fillRect(self.rect(), QColor("#f7f7f7"))
+        transform = self._transform()
+        if transform.scale > 0:
+            painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+                                   | QPainter.RenderHint.SmoothPixmapTransform)
+            transform.apply(painter)
+            self._draw_board(painter)
+            self._draw_labels(painter)
+            self._draw_selection(painter)
+            self._draw_pieces(painter)
+            self._draw_last_move(painter)
         painter.end()
         super().paintEvent(event)
 
-    def _draw_background(self, painter: QPainter) -> None:
-        painter.fillRect(self.rect(), QColor("#f7f7f7"))
-
     def _draw_board(self, painter: QPainter) -> None:
-        board_rect = self._board_rect()
-        visual_rect = self._visual_rect()
-        square_w = self._square_width()
-        square_h = self._square_height()
-
-        # 背景画像は、盤面だけでなく上下左右の余白込みで描画する
-        if not self._board_pixmap.isNull():
-            painter.drawPixmap(visual_rect.toRect(), self._board_pixmap)
+        visual = QRectF(0, 0, geometry.BOARD_WIDTH, geometry.BOARD_HEIGHT)
+        if self._board_pixmap.isNull():
+            painter.fillRect(visual, QColor("#e6c48c"))
         else:
-            painter.fillRect(visual_rect, QColor("#e6c48c"))
+            draw_pixmap(painter, visual, self._board_pixmap)
 
-        # 6x6の線はコードで描く
+        top, left = geometry.LABEL_TOP, geometry.LABEL_LEFT
+        right = left + geometry.GRID_WIDTH
+        bottom = top + geometry.GRID_HEIGHT
         painter.setPen(QPen(QColor(40, 30, 20, 170), 1))
-
-        for row in range(self.BOARD_SIZE + 1):
-            y = board_rect.top() + row * square_h
-            painter.drawLine(
-                int(board_rect.left()),
-                int(y),
-                int(board_rect.right()),
-                int(y),
-            )
-
-        for col in range(self.BOARD_SIZE + 1):
-            x = board_rect.left() + col * square_w
-            painter.drawLine(
-                int(x),
-                int(board_rect.top()),
-                int(x),
-                int(board_rect.bottom()),
-            )
+        for i in range(geometry.BOARD_SIZE + 1):
+            y = top + i * geometry.CELL_HEIGHT
+            x = left + i * geometry.CELL_WIDTH
+            painter.drawLine(QLineF(left, y, right, y))
+            painter.drawLine(QLineF(x, top, x, bottom))
 
     def _draw_labels(self, painter: QPainter) -> None:
-        board_rect = self._board_rect()
-        square_w = self._square_width()
-        square_h = self._square_height()
-
         font = QFont()
-        font.setPointSize(11)
+        font.setPixelSize(15)
         painter.setFont(font)
         painter.setPen(QColor("#222222"))
+        files, ranks = geometry.FILES, "一二三四五六"
+        if self._flipped:
+            files, ranks = files[::-1], ranks[::-1]
+        for i, (file, rank) in enumerate(zip(files, ranks, strict=True)):
+            x = geometry.LABEL_LEFT + i * geometry.CELL_WIDTH
+            y = geometry.LABEL_TOP + i * geometry.CELL_HEIGHT
+            painter.drawText(QRectF(x, 0, geometry.CELL_WIDTH, geometry.LABEL_TOP),
+                             Qt.AlignmentFlag.AlignCenter, file)
+            painter.drawText(QRectF(geometry.LABEL_LEFT + geometry.GRID_WIDTH, y,
+                                    geometry.LABEL_RIGHT, geometry.CELL_HEIGHT), Qt.AlignmentFlag.AlignCenter, rank)
 
-        label_top = board_rect.top() - self.LABEL_MARGIN_TOP
-        label_right = board_rect.right()
-        rank_labels = ["一", "二", "三", "四", "五", "六"]
-
-        for view_col in range(self.BOARD_SIZE):
-            _, board_col = self._view_to_board_index(0, view_col)
-            file_num = str(self.BOARD_SIZE - board_col)
-
-            x = board_rect.left() + view_col * square_w
-            rect = QRectF(x, label_top, square_w, self.LABEL_MARGIN_TOP)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, file_num)
-
-        for view_row in range(self.BOARD_SIZE):
-            board_row, _ = self._view_to_board_index(view_row, 0)
-
-            y = board_rect.top() + view_row * square_h
-            rect = QRectF(label_right, y, self.LABEL_MARGIN_RIGHT, square_h)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, rank_labels[board_row])
-
-
-    def _draw_highlights(self, painter: QPainter) -> None:
-        board_rect = self._board_rect()
-        square_w = self._square_width()
-        square_h = self._square_height()
-
+    def _draw_selection(self, painter: QPainter) -> None:
         for square in self._highlight_squares:
-            pos = self._square_to_index(square)
-            if pos is None:
-                continue
-
-            row, col = pos
-            view_row, view_col = self._board_to_view_index(row, col)
-
-            rect = QRectF(
-                board_rect.left() + view_col * square_w,
-                board_rect.top() + view_row * square_h,
-                square_w,
-                square_h,
-            )
-            painter.fillRect(rect, QColor(100, 180, 255, 90))
+            rect = geometry.square_rect(square, self._flipped)
+            if rect is not None:
+                painter.fillRect(rect, QColor(100, 180, 255, 90))
 
         if self._selected_square is not None:
-            pos = self._square_to_index(self._selected_square)
-            if pos is not None:
-                row, col = pos
-                view_row, view_col = self._board_to_view_index(row, col)
-
-                rect = QRectF(
-                    board_rect.left() + view_col * square_w,
-                    board_rect.top() + view_row * square_h,
-                    square_w,
-                    square_h,
-                )
+            rect = geometry.square_rect(self._selected_square, self._flipped)
+            if rect is not None:
                 painter.fillRect(rect, QColor(255, 220, 80, 120))
                 painter.setPen(QPen(QColor("#d18f00"), 3))
-                painter.drawRect(rect)
-
+                painter.drawRect(rect.adjusted(1.5, 1.5, -1.5, -1.5))
 
     def _draw_pieces(self, painter: QPainter) -> None:
-        board_rect = self._board_rect()
-        square_w = self._square_width()
-        square_h = self._square_height()
-
         for square, piece in self._board.items():
             if piece is None:
                 continue
-
-            pos = self._square_to_index(square)
-            if pos is None:
+            cell = geometry.square_rect(square, self._flipped)
+            if cell is None:
                 continue
-
-            row, col = pos
-            view_row, view_col = self._board_to_view_index(row, col)
-
-            square_rect = QRectF(
-                board_rect.left() + view_col * square_w,
-                board_rect.top() + view_row * square_h,
-                square_w,
-                square_h,
-            )
-
-            padding = max(2, int(min(square_w, square_h) * 0.06))
-            piece_rect = square_rect.adjusted(
-                padding,
-                padding,
-                -padding,
-                -padding,
-            ).toRect()
-
-            pixmap = self._get_piece_pixmap(piece)
+            side, base, promoted = self._split_piece(piece)
+            name = f"+{base}" if promoted else base
+            pixmap = self._images.piece(side, name)
+            rect = cell.adjusted(3, 3, -3, -3)
             if not pixmap.isNull():
-                if self._flipped:
-                    pixmap = pixmap.transformed(QTransform().rotate(180))
-                painter.drawPixmap(piece_rect, pixmap)
+                draw_pixmap(painter, rect, pixmap, flipped=self._flipped)
             else:
-                self._draw_fallback_piece(painter, square_rect, piece)
+                self._draw_fallback_piece(painter, rect, side, name)
 
-
-    def _draw_fallback_piece(
-        self,
-        painter: QPainter,
-        rect: QRectF,
-        piece: str,
-    ) -> None:
+    def _draw_fallback_piece(self, painter: QPainter, rect: QRectF, side: str, name: str) -> None:
+        painter.save()
+        if self._flipped:
+            painter.translate(rect.center())
+            painter.rotate(180)
+            painter.translate(-rect.center())
         font = QFont()
-        font.setPointSize(max(12, int(rect.height() * 0.30)))
+        font.setPixelSize(24)
         font.setBold(True)
         painter.setFont(font)
-        painter.setPen(self._piece_color(piece))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._piece_display_text(piece))
+        painter.setPen(QColor("#7a1f1f" if side == "white" else "#111111"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, name)
+        painter.restore()
 
-    def _board_to_view_index(self, row: int, col: int) -> tuple[int, int]:
-        if not self._flipped:
-            return row, col
-
-        return self.BOARD_SIZE - 1 - row, self.BOARD_SIZE - 1 - col
-
-    def _view_to_board_index(self, row: int, col: int) -> tuple[int, int]:
-        if not self._flipped:
-            return row, col
-
-        return self.BOARD_SIZE - 1 - row, self.BOARD_SIZE - 1 - col
-
-    def _board_rect(self) -> QRectF:
-        square_w = self._square_width()
-        square_h = self._square_height()
-
-        board_w = self.BOARD_SIZE * square_w
-        board_h = self.BOARD_SIZE * square_h
-
-        total_w = self.LABEL_MARGIN_LEFT + board_w + self.LABEL_MARGIN_RIGHT
-        total_h = self.LABEL_MARGIN_TOP + board_h + self.LABEL_MARGIN_BOTTOM
-
-        origin_x = max(0.0, (self.width() - total_w) / 2.0)
-        origin_y = max(0.0, (self.height() - total_h) / 2.0)
-
-        return QRectF(
-            origin_x + self.LABEL_MARGIN_LEFT,
-            origin_y + self.LABEL_MARGIN_TOP,
-            board_w,
-            board_h,
-        )
-    
-    def _visual_rect(self) -> QRectF:
-        """盤面だけでなく、上下左右の余白も含めた木目背景領域。"""
-        board_rect = self._board_rect()
-
-        return QRectF(
-            board_rect.left() - self.LABEL_MARGIN_LEFT,
-            board_rect.top() - self.LABEL_MARGIN_TOP,
-            board_rect.width() + self.LABEL_MARGIN_LEFT + self.LABEL_MARGIN_RIGHT,
-            board_rect.height() + self.LABEL_MARGIN_TOP + self.LABEL_MARGIN_BOTTOM,
-        )
-
-    def _square_width(self) -> float:
-        available_w = max(
-            1,
-            self.width() - self.LABEL_MARGIN_LEFT - self.LABEL_MARGIN_RIGHT,
-        )
-        available_h = max(
-            1,
-            self.height() - self.LABEL_MARGIN_TOP - self.LABEL_MARGIN_BOTTOM,
-        )
-
-        width_from_w = available_w / self.BOARD_SIZE
-        width_from_h = available_h / (self.BOARD_SIZE * self.CELL_HEIGHT_RATIO)
-
-        return min(width_from_w, width_from_h)
-
-
-    def _square_height(self) -> float:
-        return self._square_width() * self.CELL_HEIGHT_RATIO
-
-
-    def _get_piece_pixmap(self, piece: str) -> QPixmap:
-        filename = self._piece_to_filename(piece)
-        if filename in self._piece_pixmaps:
-            return self._piece_pixmaps[filename]
-
-        pixmap = QPixmap(str(self._assets_dir / "pieces" / filename))
-        self._piece_pixmaps[filename] = pixmap
-        return pixmap
-
-    def _piece_to_filename(self, piece: str) -> str:
-        side, base_piece, promoted = self._split_piece(piece)
-        prefix = "black" if side == "black" else "white"
-
-        if base_piece == "K":
-            name = "king2" if side == "black" else "king"
-        elif promoted and base_piece == "P":
-            name = "prom_pawn"
-        elif promoted and base_piece == "L":
-            name = "prom_lance"
-        elif promoted and base_piece == "N":
-            name = "prom_knight"
-        elif promoted and base_piece == "S":
-            name = "prom_silver"
-        elif promoted and base_piece == "R":
-            name = "dragon"
-        elif promoted and base_piece == "B":
-            name = "horse"
-        else:
-            name_map = {
-                "K": "king",
-                "G": "gold",
-                "S": "silver",
-                "N": "knight",
-                "L": "lance",
-                "R": "rook",
-                "B": "bishop",
-                "P": "pawn",
-            }
-            name = name_map.get(base_piece, "pawn")
-
-        return f"{prefix}_{name}.png"
+    def _draw_last_move(self, painter: QPainter) -> None:
+        squares = self.last_move_squares
+        for i, square in enumerate(squares):
+            cell = geometry.square_rect(square, self._flipped)
+            if cell is None:
+                continue
+            color = "#247447" if i == len(squares) - 1 else "#4b805e"
+            painter.setPen(QPen(QColor(color), 2))
+            # Inset corner marks remain distinct from selection fill and border.
+            left, top, right, bottom = cell.adjusted(5, 5, -5, -5).getCoords()
+            for x, y, dx, dy in ((left, top, 9, 9), (right, bottom, -9, -9)):
+                painter.drawLine(QLineF(x, y, x + dx, y))
+                painter.drawLine(QLineF(x, y, x, y + dy))
 
     @classmethod
     def create_empty_board(cls) -> dict[str, str | None]:
-        board: dict[str, str | None] = {}
-        for row in range(cls.BOARD_SIZE):
-            for col in range(cls.BOARD_SIZE):
-                square = cls._index_to_square(row, col)
-                board[square] = None
-        return board
-
-    @classmethod
-    def _index_to_square(cls, row: int, col: int) -> str:
-        file_num = str(cls.BOARD_SIZE - col)
-        rank_char = chr(ord("a") + row)
-        return f"{file_num}{rank_char}"
-
-    @classmethod
-    def _square_to_index(cls, square: str) -> tuple[int, int] | None:
-        if len(square) != 2:
-            return None
-
-        file_char, rank_char = square[0], square[1]
-        if not file_char.isdigit():
-            return None
-        if rank_char < "a" or rank_char > "f":
-            return None
-
-        file_num = int(file_char)
-        if not (1 <= file_num <= cls.BOARD_SIZE):
-            return None
-
-        row = ord(rank_char) - ord("a")
-        col = cls.BOARD_SIZE - file_num
-        return row, col
+        return {file + rank: None for rank in geometry.RANKS for file in geometry.FILES}
 
     @staticmethod
     def _split_piece(piece: str) -> tuple[str, str, bool]:
-        """pieceを side/base/promoted に分解する。
-
-        現在の実装の "P"/"p" 形式に加えて、"bP"/"wP" 形式や
-        "+P"/"+p" 形式も扱えるようにしている。
-        """
+        """Decode regular, promoted and side-prefixed piece codes."""
         text = piece.strip()
-        promoted = False
-
-        if text.startswith("+"):
-            promoted = True
-            text = text[1:]
-
+        promoted = text.startswith("+")
+        text = text.removeprefix("+")
         if len(text) >= 2 and text[0] in {"b", "w"}:
             side = "black" if text[0] == "b" else "white"
-            body = text[1:]
-            if body.startswith("+"):
-                promoted = True
-                body = body[1:]
+            text = text[1:]
+            promoted = promoted or text.startswith("+")
+            text = text.removeprefix("+")
         else:
-            body = text
-            side = "black" if body.isupper() else "white"
-
-        base_piece = body.upper()
-        return side, base_piece, promoted
-
-    @classmethod
-    def _piece_display_text(cls, piece: str) -> str:
-        _, base_piece, promoted = cls._split_piece(piece)
-        return f"+{base_piece}" if promoted else base_piece
-
-    @classmethod
-    def _piece_color(cls, piece: str) -> QColor:
-        side, _, _ = cls._split_piece(piece)
-        if side == "white":
-            return QColor("#7a1f1f")
-        return QColor("#111111")
+            side = "black" if text.isupper() else "white"
+        return side, text.upper(), promoted

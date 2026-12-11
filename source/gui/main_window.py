@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QFont, QResizeEvent
+from PySide6.QtGui import QCloseEvent, QFont
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,8 +16,7 @@ from PySide6.QtWidgets import (
 
 
 from source.controller.game_controller import GameController
-from source.gui.board_widget import BoardWidget
-from source.gui.hand_stand_widget import HandStandWidget
+from source.gui.board_display_group import BoardDisplayGroup
 from source.gui.move_list_widget import MoveListWidget
 from source.gui.match_setting_dialog import MatchSettingDialog
 from source.gui.debug_window import DebugWindow
@@ -31,37 +30,27 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("66将棋GUI")
         self.resize(1120, 720)
 
-        self.board_widget = BoardWidget()
-
-        self.white_hand_stand = HandStandWidget("white")
-        self.black_hand_stand = HandStandWidget("black")
-
-        self.white_hand_stand.setFixedSize(190, 320)
-        self.black_hand_stand.setFixedSize(190, 320)
+        self.board_display_group = BoardDisplayGroup()
+        self.board_widget = self.board_display_group.board_widget
+        self.white_hand_stand = self.board_display_group.white_hand_stand
+        self.black_hand_stand = self.board_display_group.black_hand_stand
 
         self.status_label = QLabel("状態: 対局を開始してください。")
         self.turn_label = QLabel("手番: 未設定")
         self.phase_label = QLabel("フェーズ: 未設定")
 
         self.status_label.setWordWrap(True)
-        self.status_label.setFixedWidth(220)
         self.status_label.setFixedHeight(60)
         self.status_label.setSizePolicy(
-            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Fixed,
         )
         self.clock_label = QLabel("先手: --:-- / 後手: --:--")
-        self.clock_label.setFixedWidth(220)
-
-        self.turn_label.setFixedWidth(220)
-        self.phase_label.setFixedWidth(220)
 
         self.move_list_widget = MoveListWidget()
+        self.move_list_widget.setMinimumHeight(100)
 
         self.undo_button = QPushButton("1手戻す")
-
-        button_width = 220
-        self.undo_button.setFixedWidth(button_width)
 
         self.match_setting_dialog = MatchSettingDialog(self)
 
@@ -69,6 +58,7 @@ class MainWindow(QMainWindow):
 
         self._setup_ui()
         self._setup_promotion_widget()
+        self.board_display_group.geometry_changed.connect(self._reposition_promotion_widget)
 
         self.debug_window = DebugWindow()
         self._setup_menu()
@@ -86,12 +76,13 @@ class MainWindow(QMainWindow):
             status_callback=self._set_status,
             turn_callback=self._set_turn,
             phase_callback=self._set_phase,
-            hands_callback=self._update_hands,
+            hands_callback=self.board_display_group.set_hands,
             hand_selection_callback=self._update_hand_selection,
             promotion_request_callback=self._show_promotion_buttons,
             promotion_clear_callback=self._hide_promotion_buttons,
             debug_log_callback=self.debug_window.append_log,
             confirm_rematch=self._confirm_rematch,
+            turn_side_callback=self.board_display_group.set_turn_side,
         )
 
         self._connect_signals()
@@ -127,22 +118,6 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(10)
         central_widget.setLayout(root_layout)
 
-        # 左: 駒台 + 棋譜
-        self.left_layout = QVBoxLayout()
-        self.left_layout.setSpacing(8)
-        self.left_layout.addWidget(self.white_hand_stand)
-        self.left_layout.addWidget(QLabel("棋譜"))
-        self.left_layout.addWidget(self.move_list_widget, stretch=1)
-
-        # 中央: 盤
-        center_layout = QVBoxLayout()
-        center_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        center_layout.addWidget(
-            self.board_widget,
-            alignment=Qt.AlignmentFlag.AlignCenter,
-        )
-
-        # 右: 情報欄 + 先手駒台
         right_panel = QWidget()
         right_panel.setFixedWidth(230)
 
@@ -156,11 +131,10 @@ class MainWindow(QMainWindow):
         self.right_layout.addWidget(self.phase_label)
         self.right_layout.addWidget(self.clock_label)
         self.right_layout.addWidget(self.undo_button)
-        self.right_layout.addStretch()
-        self.right_layout.addWidget(self.black_hand_stand)
+        self.right_layout.addWidget(QLabel("棋譜"))
+        self.right_layout.addWidget(self.move_list_widget, stretch=1)
 
-        root_layout.addLayout(self.left_layout, stretch=0)
-        root_layout.addLayout(center_layout, stretch=1)
+        root_layout.addWidget(self.board_display_group, stretch=1)
         root_layout.addWidget(right_panel, stretch=0)
 
     def _setup_promotion_widget(self) -> None:
@@ -168,13 +142,15 @@ class MainWindow(QMainWindow):
         self.promotion_widget.setObjectName("promotionWidget")
 
         self.promote_button = QPushButton("成", self.promotion_widget)
-        self.no_promote_button = QPushButton("不\n成", self.promotion_widget)
+        self.no_promote_button = QPushButton("不成", self.promotion_widget)
 
         layout = QHBoxLayout()
         layout.setContentsMargins(2, 2, 2, 2)
-        layout.setSpacing(2)
-        layout.addWidget(self.promote_button)
-        layout.addWidget(self.no_promote_button)
+        layout.setSpacing(4)
+        for button in (self.promote_button, self.no_promote_button):
+            button.setMinimumSize(34, 32)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            layout.addWidget(button, stretch=1)
         self.promotion_widget.setLayout(layout)
 
         self.promotion_widget.setStyleSheet(
@@ -242,20 +218,13 @@ class MainWindow(QMainWindow):
 
     def _set_turn(self, text: str) -> None:
         self.turn_label.setText(text)
-        self._refresh_hand_stands_state()
 
     def _set_phase(self, text: str) -> None:
         self.phase_label.setText(text)
-        self._refresh_hand_stands_state()
 
     # =========================
     # 持ち駒表示
     # =========================
-
-    def _update_hands(self, hands: dict[str, dict[str, int]]) -> None:
-        self.black_hand_stand.set_hands(hands.get("black", {}))
-        self.white_hand_stand.set_hands(hands.get("white", {}))
-        self._refresh_hand_stands_state()
 
     def _update_hand_selection(
         self,
@@ -264,20 +233,6 @@ class MainWindow(QMainWindow):
     ) -> None:
         self.black_hand_stand.set_selected_piece(piece if side == "black" else None)
         self.white_hand_stand.set_selected_piece(piece if side == "white" else None)
-        self._refresh_hand_stands_state()
-
-    def _refresh_hand_stands_state(self) -> None:
-        current_side = self._current_side_from_turn_label()
-        self.black_hand_stand.set_active(current_side == "black")
-        self.white_hand_stand.set_active(current_side == "white")
-
-    def _current_side_from_turn_label(self) -> str | None:
-        text = self.turn_label.text()
-        if "先手" in text:
-            return "black"
-        if "後手" in text:
-            return "white"
-        return None
 
     # =========================
     # 成りUI
@@ -286,8 +241,6 @@ class MainWindow(QMainWindow):
     def _show_promotion_buttons(self, square: str) -> None:
         self._promotion_square = square
         self._reposition_promotion_widget()
-        self.promotion_widget.raise_()
-        self.promotion_widget.show()
 
     def _hide_promotion_buttons(self) -> None:
         self._promotion_square = None
@@ -297,22 +250,27 @@ class MainWindow(QMainWindow):
         if self._promotion_square is None:
             return
 
-        rect = self.board_widget.get_square_rect(self._promotion_square)
-        if rect is None:
+        rect = self.board_widget.get_square_rect_f(self._promotion_square)
+        board = self.board_widget
+        minimum = self.promotion_widget.minimumSizeHint()
+        if rect is None or board.width() < minimum.width() or board.height() < minimum.height():
+            self.promotion_widget.hide()
             return
 
-        self._update_promotion_widget_size(rect)
+        width = min(board.width(), max(minimum.width(), round(rect.width()) - 4))
+        height = min(board.height(), max(minimum.height(), round(rect.height()) - 4))
+        self.promotion_widget.setFixedSize(width, height)
+        x = max(0, min(round(rect.center().x() - width / 2), board.width() - width))
+        y = max(0, min(round(rect.center().y() - height / 2), board.height() - height))
 
-        x = rect.left() + 2
-        y = rect.top() + 2
-
-        max_x = max(0, self.board_widget.width() - self.promotion_widget.width())
-        max_y = max(0, self.board_widget.height() - self.promotion_widget.height())
-
-        x = max(0, min(x, max_x))
-        y = max(0, min(y, max_y))
-
+        font = QFont()
+        font.setBold(True)
+        font.setPixelSize(max(13, round(rect.height() * 0.22)))
+        self.promote_button.setFont(font)
+        self.no_promote_button.setFont(font)
         self.promotion_widget.move(x, y)
+        self.promotion_widget.raise_()
+        self.promotion_widget.show()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.clock_timer.stop()
@@ -327,35 +285,6 @@ class MainWindow(QMainWindow):
         self._close_retry.stop()
         self.debug_window.close()
         super().closeEvent(event)
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        super().resizeEvent(event)
-
-        if self.promotion_widget.isVisible():
-            self._reposition_promotion_widget()
-
-    def _update_promotion_widget_size(self, rect) -> None:
-        widget_width = max(36, rect.width() - 4)
-        widget_height = max(36, rect.height() - 4)
-
-        self.promotion_widget.setFixedSize(widget_width, widget_height)
-
-        spacing = 2
-        margins = 4
-        button_area_width = widget_width - margins - spacing
-        button_height = widget_height - 4
-
-        promote_width = max(16, button_area_width // 2)
-        no_promote_width = max(18, button_area_width - promote_width)
-
-        self.promote_button.setFixedSize(promote_width, button_height)
-        self.no_promote_button.setFixedSize(no_promote_width, button_height)
-
-        font = QFont()
-        font.setBold(True)
-        font.setPointSize(max(12, rect.height() // 4))
-        self.promote_button.setFont(font)
-        self.no_promote_button.setFont(font)
 
     # =========================
     # 対局ウィンドウUI
@@ -395,31 +324,8 @@ class MainWindow(QMainWindow):
         self.debug_window.raise_()
         self.debug_window.activateWindow()
 
-    def _set_hand_stands_flipped(self, flipped: bool) -> None:
-        self.left_layout.removeWidget(self.black_hand_stand)
-        self.left_layout.removeWidget(self.white_hand_stand)
-        self.right_layout.removeWidget(self.black_hand_stand)
-        self.right_layout.removeWidget(self.white_hand_stand)
-
-        if flipped:
-            self.left_layout.insertWidget(0, self.black_hand_stand)
-            self.right_layout.addWidget(self.white_hand_stand)
-        else:
-            self.left_layout.insertWidget(0, self.white_hand_stand)
-            self.right_layout.addWidget(self.black_hand_stand)
-
-        self._refresh_hand_stands_state()
-
     def _on_flip_board_toggled(self, checked: bool) -> None:
-        self.board_widget.set_flipped(checked)
-
-        self.black_hand_stand.set_flipped(checked)
-        self.white_hand_stand.set_flipped(checked)
-
-        self._set_hand_stands_flipped(checked)
-
-        if self.promotion_widget.isVisible():
-            self._reposition_promotion_widget()
+        self.board_display_group.set_flipped(checked)
 
 if __name__ == "__main__":
     from PySide6.QtWidgets import QApplication

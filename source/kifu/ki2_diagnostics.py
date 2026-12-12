@@ -133,6 +133,8 @@ class Ki2SaveErrorKind(StrEnum):
     ENCODE = "encode"
     DESTINATION = "destination"
     FILE_EXISTS = "file_exists"
+    DESTINATION_CHANGED = "destination_changed"
+    SOURCE_CHANGED = "source_changed"
     TEMP_CREATE = "temp_create"
     WRITE = "write"
     PUBLISH = "publish"

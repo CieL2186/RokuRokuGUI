@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from hashlib import sha256
 import os
 from pathlib import Path
 
 from source.core.impasse import ImpassePoints, score_impasse
 from source.core.position import Position, PositionKey
+from source.kifu.file_identity import FileVersion
 from source.kifu.ki2_diagnostics import (
     Ki2Annotation, Ki2ErrorKind, Ki2Location, Ki2ReadError, Ki2Warning, check_cancel,
 )
@@ -36,6 +38,8 @@ class Ki2FileSource:
     path: Path
     resolved: Path | None
     file_id: tuple[int, int]
+    version: FileVersion | None = None
+    digest: bytes | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +80,7 @@ def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -
                 resolved_path = source_path.resolve(strict=True)
             except (OSError, RuntimeError):
                 resolved_path = None
-            file_source = Ki2FileSource(source_path, resolved_path, (stat.st_dev, stat.st_ino))
+            version = FileVersion.from_stat(stat)
             while True:
                 chunk = stream.read(min(_READ_CHUNK_BYTES, MAX_FILE_BYTES + 1 - len(data)))
                 if not chunk:
@@ -85,6 +89,11 @@ def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -
                 if len(data) > MAX_FILE_BYTES:
                     raise _file_size_error(name)
                 check_cancel(cancelled, name)
+            stable = (version.size == len(data) and version == FileVersion.from_stat(os.fstat(stream.fileno())))
+            file_source = Ki2FileSource(
+                source_path, resolved_path, version.file_id,
+                version if stable else None, sha256(data).digest() if stable else None,
+            )
     except OSError as exc:
         raise Ki2ReadError(Ki2ErrorKind.IO, f"棋譜ファイルを読み込めません（{exc}）。", source_name=name) from exc
     try:

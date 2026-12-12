@@ -147,6 +147,24 @@ class GameController:
             white_name=settings.get("white_name"),
         )
 
+    @property
+    def save_identity(self) -> tuple[int, int, int]:
+        match = self.match_controller
+        return match.match_id, self._series_id, match.undo_generation
+
+    def save_unavailable(self) -> str | None:
+        match = self.match_controller
+        if (self._closing or self._switching_match or match.capture_busy
+                or match.state is GameState.PREPARING or self._after_reap is not None):
+            return "対局状態の更新完了後に保存をやり直してください。"
+        if match.position.phase != "対局":
+            return "配置が完了していないため、棋譜を保存できません。"
+        return None
+
+    def save_name_parts(self) -> tuple:
+        settings = self._match_settings or {}
+        return self.match_controller.started_at, settings.get("black_name"), settings.get("white_name")
+
     def new_game(self, position: Position | None = None) -> None:
         self._request_new_game(self._match_settings, position)
 

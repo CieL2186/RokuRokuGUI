@@ -184,6 +184,7 @@ def _add_file_details(lines: list[str], source: Ki2LoadResult) -> None:
 
 
 class ReplayPanel(QWidget):
+    MOVE_LIST_MIN_HEIGHT = 72
     seek_requested = Signal(int)
     return_requested = Signal()
 
@@ -216,7 +217,7 @@ class ReplayPanel(QWidget):
             buttons.addWidget(button, index // 2, index % 2)
         self.move_list = MoveListWidget(follow_selection_on_resize=True)
         self.move_list.setUniformItemSizes(True)
-        self.move_list.setMinimumHeight(72)
+        self.move_list.setMinimumHeight(self.MOVE_LIST_MIN_HEIGHT)
         layout.addWidget(self.move_list, 1)
 
         self.move_list.currentRowChanged.connect(self.seek_requested)

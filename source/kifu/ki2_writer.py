@@ -11,12 +11,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from source.core.position import Position
+from source.kifu.file_identity import OverwriteTarget, inspect_target, matches_digest
 from source.kifu.ki2_diagnostics import (
     Ki2Annotation, Ki2AnnotationSection, Ki2ErrorKind, Ki2Location, Ki2ReadCancelled,
     Ki2ReadError, Ki2SaveError, Ki2SaveErrorKind, Ki2Warning,
 )
 from source.kifu.ki2_metadata import format_metadata, metadata_payload, parse_metadata
-from source.kifu.ki2_reader import Ki2LoadResult, _recorded_result, _verify_position, start_replay
+from source.kifu.ki2_reader import Ki2FileSource, Ki2LoadResult, _recorded_result, _verify_position, start_replay
 from source.kifu.ki2_syntax import (
     BAD_CONTROL, MAX_FILE_BYTES, MAX_PLIES, METADATA_HEADER, _HORIZONTAL,
     format_headers, format_result_line, parse_document,
@@ -48,6 +49,7 @@ class Ki2SavePlan:
     destination: Path
     format: Ki2OutputFormat = Ki2OutputFormat.ENRICHED
     overwrite: bool = False
+    overwrite_target: OverwriteTarget | None = field(default=None, kw_only=True)
     omissions: tuple[str, ...] = field(init=False)
     _kept_annotations: tuple[Ki2Annotation, ...] = field(init=False, repr=False)
     _restricted: bool = field(init=False, repr=False)
@@ -57,6 +59,10 @@ class Ki2SavePlan:
             raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "対局からの取得結果またはKI2の読込結果を指定してください。")
         if not isinstance(self.format, Ki2OutputFormat) or type(self.overwrite) is not bool:
             raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "保存形式または上書き設定が不正です。")
+        if self.overwrite_target is not None and (
+            not self.overwrite or not isinstance(self.overwrite_target, OverwriteTarget)
+        ):
+            raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "上書き承認の対象が不正です。")
         if not isinstance(self.source.record, GameRecord):
             raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "棋譜データが不正です。")
         try:
@@ -93,6 +99,10 @@ class Ki2SavePlan:
     def approve_omissions(self) -> Ki2OmissionApproval:
         """Call only after confirming the omissions for this particular plan."""
         return Ki2OmissionApproval(self)
+
+    @property
+    def requires_basic_copy(self) -> bool:
+        return self._restricted
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,27 +327,59 @@ def render_ki2(
     return data
 
 
-def _check_restricted_destination(plan: Ki2SavePlan) -> None:
-    if not plan._restricted:
-        return
-    origin = plan.source.file_source
-    target = plan.destination
+def is_same_source(origin: Ki2FileSource, target: Path) -> bool:
+    target_paths = (target, target.resolve())
+    path_keys = {os.path.normcase(os.path.normpath(p)) for p in (origin.path, origin.resolved) if p is not None}
+    if any(os.path.normcase(os.path.normpath(p)) in path_keys for p in target_paths):
+        return True
     try:
-        target_paths = (target, target.resolve())
-        origin_paths = (origin.path, origin.resolved)
-        path_keys = {os.path.normcase(os.path.normpath(p)) for p in origin_paths if p is not None}
-        same = any(os.path.normcase(os.path.normpath(p)) in path_keys for p in target_paths)
-        if not same and origin.file_id[1]:
-            try:
-                stat = target.stat()
-            except FileNotFoundError:
-                pass
-            else:
-                same = (stat.st_dev, stat.st_ino) == origin.file_id
+        stat = target.stat()
+    except FileNotFoundError:
+        return False
+    if not origin.file_id[1] or not stat.st_ino:
+        raise OSError("ファイルIDを確認できません。")
+    return (stat.st_dev, stat.st_ino) == origin.file_id
+
+
+def _check_restricted_destination(plan: Ki2SavePlan) -> None:
+    if not plan.requires_basic_copy:
+        return
+    try:
+        same = is_same_source(plan.source.file_source, plan.destination)
     except (OSError, RuntimeError) as exc:
         raise _error(plan, Ki2SaveErrorKind.DESTINATION, "publish", "入力元と出力先の同一性を確認できません。") from exc
     if same:
         raise _error(plan, Ki2SaveErrorKind.SAME_SOURCE, "publish", "読み込んだファイルと同じ出力先です。")
+
+
+def check_overwrite_target(plan: Ki2SavePlan) -> None:
+    """Verify an explicit approval before rendering and again immediately before publication."""
+    expected = plan.overwrite_target
+    if expected is None:
+        return
+    path = plan.destination
+    try:
+        actual = inspect_target(path)
+    except (OSError, RuntimeError) as exc:
+        raise _error(plan, Ki2SaveErrorKind.DESTINATION_CHANGED, "publish",
+                     "上書き対象を確認できません。保存先を選び直してください。") from exc
+    if actual != expected:
+        raise _error(plan, Ki2SaveErrorKind.DESTINATION_CHANGED, "publish",
+                     "上書き対象が変更・交換・削除されました。保存先を選び直してください。")
+    origin = plan.source.file_source if isinstance(plan.source, Ki2LoadResult) else None
+    if origin is None:
+        return
+    try:
+        if not is_same_source(origin, path):
+            return
+        if (origin.version == expected.version and origin.digest is not None
+                and matches_digest(path, expected.version, origin.digest)):
+            return
+    except (OSError, RuntimeError) as exc:
+        raise _error(plan, Ki2SaveErrorKind.SOURCE_CHANGED, "publish",
+                     "読み込み元の状態を確認できません。別名で保存してください。") from exc
+    raise _error(plan, Ki2SaveErrorKind.SOURCE_CHANGED, "publish",
+                 "読み込み後に元ファイルが変更されたか、変更の有無を確認できません。別名で保存してください。")
 
 
 def _publish(
@@ -362,6 +404,7 @@ def _publish(
         except OSError as exc:
             raise _error(plan, Ki2SaveErrorKind.WRITE, "write", "一時ファイルへの書き込みを完了できません。") from exc
         _check_restricted_destination(plan)
+        check_overwrite_target(plan)
         _check_cancel(plan, cancelled)
         try:
             if plan.overwrite:
@@ -398,6 +441,7 @@ def save_ki2(
     _check_plan(plan, approval)
     _check_cancel(plan, cancelled)
     _check_restricted_destination(plan)
+    check_overwrite_target(plan)
     data = render_ki2(plan, approval=approval, cancelled=cancelled)
     cleanup_warning = _publish(plan, data, cancelled)
     warnings = plan.source.warnings if isinstance(plan.source, Ki2LoadResult) else ()

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QFont
+from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QCloseEvent, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -23,10 +26,11 @@ from source.gui.board_display_group import BoardDisplayGroup
 from source.gui.move_list_widget import MoveListWidget
 from source.gui.match_setting_dialog import MatchSettingDialog
 from source.gui.debug_window import DebugWindow
+from source.gui.kifu_io import KifuFileActions
 from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
 from source.core.move import Move
-from source.kifu.ki2_diagnostics import Ki2SaveError
+from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
 from source.kifu.ki2_reader import Ki2LoadResult
 from source.kifu.live_record import CapturedGameRecord
 from source.kifu.replay import PreparedReplay, ReplayCancelled, ReplaySession, ReplaySource
@@ -37,12 +41,17 @@ class _ReplayRequest:
     number: int
     identity: tuple[int, int, int, int]
     current_match: bool
+    view_generation: int
+    path: Path | None
 
 
 class MainWindow(QMainWindow):
     """アプリ全体のメインウィンドウを管理する。"""
 
-    def __init__(self) -> None:
+    LIVE_MOVE_LIST_MIN_HEIGHT = 100
+    NOTICE_MOVE_LIST_MIN_HEIGHT = 60
+
+    def __init__(self, *, kifu_settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("66将棋GUI")
         self.resize(1120, 720)
@@ -65,7 +74,7 @@ class MainWindow(QMainWindow):
         self.clock_label = QLabel("先手: --:-- / 後手: --:--")
 
         self.move_list_widget = MoveListWidget()
-        self.move_list_widget.setMinimumHeight(100)
+        self.move_list_widget.setMinimumHeight(self.LIVE_MOVE_LIST_MIN_HEIGHT)
 
         self.undo_button = QPushButton("1手戻す")
 
@@ -76,10 +85,16 @@ class MainWindow(QMainWindow):
         self._live_last_move: Move | None = None
         self._replay_request: _ReplayRequest | None = None
         self._request_number = 0
+        self._view_generation = 0
         self._match_dialog_active = False
+        self._rematch_dialog_active = False
         self._closing_window = False
+        self._deferred_replay: tuple[int, PreparedReplay | None, Exception | None] | None = None
+        self._notice_action: Callable[[], object] | None = None
+        self._notice_detail: Callable[[], object] | None = None
         self._replay_preparation = ReplayPreparation(self)
         self._replay_preparation.completed.connect(self._on_replay_prepared)
+        self.file_actions = KifuFileActions(self, kifu_settings)
 
         self._setup_ui()
         self._setup_promotion_widget()
@@ -94,6 +109,9 @@ class MainWindow(QMainWindow):
         self._close_retry = QTimer(self)
         self._close_retry.setSingleShot(True)
         self._close_retry.timeout.connect(self.close)
+        self._match_action_refresh = QTimer(self)
+        self._match_action_refresh.setSingleShot(True)
+        self._match_action_refresh.timeout.connect(self._update_match_actions)
 
         self.controller = GameController(
             board_widget=self.board_widget,
@@ -111,11 +129,21 @@ class MainWindow(QMainWindow):
         )
 
         self._connect_signals()
+        self._replay_preparation.busy_changed.connect(self._update_match_actions)
         self.interrupt_match_action.triggered.connect(self.controller.interrupt_match)
         self._update_match_actions()
 
     def _setup_menu(self) -> None:
         menu_bar = self.menuBar()
+
+        self.file_menu = menu_bar.addMenu("ファイル(&F)")
+        self.open_kifu_action = self.file_menu.addAction("棋譜を開く…")
+        self.open_kifu_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Open))
+        self.open_kifu_action.triggered.connect(self.file_actions.open)
+        self.save_kifu_action = self.file_menu.addAction("棋譜を保存…")
+        self.save_kifu_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Save))
+        self.save_kifu_action.triggered.connect(self.file_actions.save)
+        self.file_menu.aboutToShow.connect(self._update_match_actions)
 
         self.match_action = menu_bar.addAction("対局(&G)")
         self.match_action.triggered.connect(self._on_match_clicked)
@@ -175,8 +203,17 @@ class MainWindow(QMainWindow):
         self.replay_notice_label.setTextFormat(Qt.TextFormat.PlainText)
         self.replay_notice_label.setWordWrap(True)
         self.replay_notice_button = QPushButton()
+        self.replay_notice_detail_button = QPushButton("詳細…")
+        self.replay_notice_progress = QProgressBar()
+        self.replay_notice_progress.setRange(0, 0)
+        self.replay_notice_progress.setTextVisible(False)
+        self.replay_notice_progress.setFixedHeight(5)
         notice_layout.addWidget(self.replay_notice_label)
-        notice_layout.addWidget(self.replay_notice_button)
+        notice_layout.addWidget(self.replay_notice_progress)
+        notice_buttons = QHBoxLayout()
+        notice_buttons.addWidget(self.replay_notice_detail_button)
+        notice_buttons.addWidget(self.replay_notice_button)
+        notice_layout.addLayout(notice_buttons)
         self.replay_notice.hide()
         panel_layout.addWidget(self.replay_notice)
 
@@ -239,7 +276,8 @@ class MainWindow(QMainWindow):
         self.undo_button.clicked.connect(self._on_undo_clicked)
         self.replay_panel.seek_requested.connect(self.seek_replay)
         self.replay_panel.return_requested.connect(self.leave_replay)
-        self.replay_notice_button.clicked.connect(self._cancel_replay_request)
+        self.replay_notice_button.clicked.connect(self._on_notice_action)
+        self.replay_notice_detail_button.clicked.connect(self._on_notice_detail)
 
         self.promote_button.clicked.connect(
             lambda: self.controller.handle_promotion_choice(True)
@@ -274,6 +312,8 @@ class MainWindow(QMainWindow):
         self.status_label.setToolTip(full_text)
         if hasattr(self, "controller"):
             self._update_match_actions()
+            # The status can be sent while the match is still committing its update.
+            self._match_action_refresh.start(0)
 
     def _update_match_actions(self) -> None:
         controller = self.controller
@@ -283,10 +323,20 @@ class MainWindow(QMainWindow):
         self.resign_action.setEnabled(controller.human_turn_to_resign() is not None)
         self.replay_match_action.setEnabled(
             not self._closing_window and not self._match_dialog_active and controller.is_ended()
-            and controller.replay_unavailable() is None
+            and self.file_actions.open_unavailable() is None
         )
+        self.open_kifu_action.setEnabled(self.file_actions.open_unavailable() is None)
+        self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
+
+    def open_identity(self) -> tuple:
+        return self._view_generation, self.controller.replay_identity
+
+    def save_identity(self) -> tuple:
+        return self._view_generation, self.controller.save_identity
 
     def request_current_replay(self) -> bool:
+        if self.file_actions._file_unavailable() is not None:
+            return False
         reason = self._replay_unavailable(current_match=True)
         if reason is not None:
             return self._reject_replay_request(reason)
@@ -297,9 +347,16 @@ class MainWindow(QMainWindow):
         return self._prepare_replay(source)
 
     def request_replay(self, source: Ki2LoadResult) -> bool:
+        if self.file_actions._file_unavailable() is not None:
+            return False
         return self._prepare_replay(source)
 
-    def _prepare_replay(self, source: ReplaySource) -> bool:
+    def request_file_replay(self, path: Path) -> bool:
+        if self.file_actions.open_unavailable() is not None:
+            return False
+        return self._prepare_replay(path)
+
+    def _prepare_replay(self, source: ReplaySource | Path) -> bool:
         current_match = isinstance(source, CapturedGameRecord)
         reason = self._replay_unavailable(current_match=current_match)
         identity = self.controller.replay_identity
@@ -308,28 +365,71 @@ class MainWindow(QMainWindow):
             reason = "取得した棋譜が現在局と一致しません。"
         if reason is not None:
             return self._reject_replay_request(reason)
+        self._deferred_replay = None
         self._request_number += 1
-        self._replay_request = _ReplayRequest(self._request_number, identity, current_match)
+        path = source if isinstance(source, Path) else None
+        self._replay_request = _ReplayRequest(self._request_number, identity, current_match, self._view_generation, path)
         self._replay_preparation.prepare(self._request_number, source)
-        self._show_replay_notice("棋譜を準備しています。", preparing=True)
+        text = "棋譜を読み込み、閲覧を準備しています。" if path is not None else "棋譜を準備しています。"
+        self._show_replay_notice(text, preparing=True)
         return True
 
     def _replay_unavailable(self, *, current_match: bool) -> str | None:
-        if self._closing_window or self._match_dialog_active:
+        if self._closing_window or self._match_dialog_active or self._rematch_dialog_active:
             return "対局設定または終了の処理中は棋譜を開けません。"
         return self.controller.replay_unavailable(current_match=current_match)
 
-    def _show_replay_notice(self, text: str, *, preparing: bool = False) -> None:
+    def _show_replay_notice(
+        self, text: str, *, preparing: bool = False, button_text: str | None = None,
+        cancel_action: Callable[[], object] | None = None, detail_action: Callable[[], object] | None = None,
+    ) -> None:
         if self._closing_window:
             return
         self.replay_notice_label.setText(text)
-        self.replay_notice_button.setText("キャンセル" if preparing or self._replay_request else "閉じる")
+        if button_text is None:
+            button_text = "キャンセル" if preparing or self._replay_request else "閉じる"
+        self._notice_action = cancel_action
+        self._notice_detail = detail_action
+        self.replay_notice_button.setText(button_text)
+        self.replay_notice_button.setVisible(bool(button_text))
+        self.replay_notice_detail_button.setVisible(detail_action is not None)
+        self.replay_notice_progress.setVisible(preparing)
+        self.move_list_widget.setMinimumHeight(self.NOTICE_MOVE_LIST_MIN_HEIGHT)
+        self.replay_panel.move_list.setMinimumHeight(self.NOTICE_MOVE_LIST_MIN_HEIGHT)
         self.replay_notice.show()
+
+    def _on_notice_action(self) -> None:
+        if self._notice_action is not None:
+            self._notice_action()
+        else:
+            reading_file = self._replay_request is not None and self._replay_request.path is not None
+            self._cancel_replay_request()
+            if reading_file:
+                self._show_replay_notice("棋譜の読み込みを取り消しました。")
+
+    def _on_notice_detail(self) -> None:
+        if self._notice_detail is not None:
+            self._notice_detail()
+
+    def _hide_replay_notice(self) -> None:
+        self._notice_action = None
+        self._notice_detail = None
+        self.replay_notice.hide()
+        self.move_list_widget.setMinimumHeight(self.LIVE_MOVE_LIST_MIN_HEIGHT)
+        self.replay_panel.move_list.setMinimumHeight(self.replay_panel.MOVE_LIST_MIN_HEIGHT)
 
     def _cancel_replay_request(self) -> None:
         self._replay_request = None
+        self._deferred_replay = None
         self._replay_preparation.cancel()
-        self.replay_notice.hide()
+        if self.file_actions.saving is None:
+            self._hide_replay_notice()
+        self._update_match_actions()
+
+    def resume_deferred_replay(self) -> None:
+        if self._deferred_replay is not None:
+            completion, self._deferred_replay = self._deferred_replay, None
+            self._on_replay_prepared(*completion)
 
     def _reject_replay_request(self, reason: str) -> bool:
         self._cancel_replay_request()
@@ -342,20 +442,30 @@ class MainWindow(QMainWindow):
         request = self._replay_request
         if request is None or number != request.number:
             return
+        if self.file_actions.dialog == "open":
+            self._deferred_replay = number, prepared, error
+            return
         self._replay_request = None
-        self.replay_notice.hide()
+        self._hide_replay_notice()
         reason = self._replay_unavailable(current_match=request.current_match)
-        if reason is None and request.identity != self.controller.replay_identity:
+        if reason is None and (request.identity != self.controller.replay_identity
+                               or request.view_generation != self._view_generation):
             reason = "対局状態が変わったため、準備済みの棋譜を表示できません。"
         if reason is not None:
             self._show_replay_notice(reason)
         elif error is not None:
-            if not isinstance(error, ReplayCancelled):
+            if request.path is not None and not isinstance(error, (ReplayCancelled, Ki2ReadCancelled)):
+                self.file_actions._error("棋譜を読み込めません", error, request.path)
+            elif not isinstance(error, ReplayCancelled):
                 self._show_replay_notice(f"棋譜を準備できませんでした。\n{error}")
         elif prepared is not None:
             self._enter_replay(ReplaySession(prepared, prepared.record.plies if request.current_match else 0))
+            if request.path is not None and isinstance(prepared.source, Ki2LoadResult):
+                self.file_actions.opened(prepared.source, request.path)
+        self._update_match_actions()
 
     def _enter_replay(self, session: ReplaySession) -> None:
+        self._view_generation += 1
         if self._replay is None:
             self._live_last_move = self.board_widget.last_move
             self.clock_timer.stop()
@@ -393,6 +503,7 @@ class MainWindow(QMainWindow):
         self._cancel_replay_request()
         if self._replay is None:
             return
+        self._view_generation += 1
         self._replay = None
         self._right_pages.setCurrentIndex(0)
         self.replay_panel.clear_record()
@@ -464,15 +575,20 @@ class MainWindow(QMainWindow):
         self.promotion_widget.show()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if not self.file_actions.may_close():
+            event.ignore()
+            return
         preserve_unstarted = self._replay is not None or self._replay_request is not None
         self._closing_window = True
         self.clock_timer.stop()
+        self._match_action_refresh.stop()
         self._cancel_replay_request()
         self._replay = None
         self.replay_panel.clear_record()
         self._replay_preparation.shutdown()
+        self.file_actions.worker.shutdown()
         engines = self.controller.drain_ai_turns(preserve_unstarted=preserve_unstarted)
-        if engines or self._replay_preparation.busy:
+        if engines or self._replay_preparation.busy or self.file_actions.worker.busy:
             event.ignore()
             if self.isEnabled():
                 self.setEnabled(False)
@@ -502,16 +618,23 @@ class MainWindow(QMainWindow):
             self.controller.resign(turn)
 
     def _confirm_rematch(self, status, method) -> bool:
-        return QMessageBox.question(
-            self, "指し直しの確認", f"{status}\n{method.value}を開始しますか？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        ) == QMessageBox.StandardButton.Yes
+        self._rematch_dialog_active = True
+        self._update_match_actions()
+        try:
+            return QMessageBox.question(
+                self, "指し直しの確認", f"{status}\n{method.value}を開始しますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            ) == QMessageBox.StandardButton.Yes
+        finally:
+            self._rematch_dialog_active = False
+            self._update_match_actions()
 
     def _on_match_clicked(self) -> None:
-        if self._closing_window or self._match_dialog_active:
+        if self._closing_window or self._match_dialog_active or self.file_actions.dialog:
             return
         self._match_dialog_active = True
+        self._update_match_actions()
         try:
             if self.match_setting_dialog.exec():
                 settings = self.match_setting_dialog.get_settings()

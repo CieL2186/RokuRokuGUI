@@ -120,6 +120,7 @@ class MatchController:
         self._implicit_start = False
         self._commit_depth = 0
         self._revision = 0
+        self._undo_generation = 0
 
     @property
     def match_id(self) -> int:
@@ -132,6 +133,10 @@ class MatchController:
     @property
     def revision(self) -> int:
         return self._revision
+
+    @property
+    def undo_generation(self) -> int:
+        return self._undo_generation
 
     @property
     def has_active_search(self) -> bool:
@@ -412,6 +417,8 @@ class MatchController:
         if undone_count <= 0:
             self._set_status("これ以上戻せません。")
             return 0
+
+        self._undo_generation += 1
 
         self.repetition_history.truncate(len(self.position.move_history))
         if self.position.phase == "配置":

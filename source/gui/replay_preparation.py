@@ -1,21 +1,29 @@
 """Bound background replay preparation and deliver results on the GUI thread."""
 
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from source.kifu.replay import PreparedReplay, ReplaySource, prepare_replay
+from source.kifu.ki2_reader import load_ki2
+
+
+def _load_and_prepare(path: Path, cancel: Event) -> PreparedReplay:
+    loaded = load_ki2(path, cancelled=cancel.is_set)
+    return prepare_replay(loaded, cancelled=cancel.is_set)
 
 
 class ReplayPreparation(QObject):
     completed = Signal(object, object, object)  # request ID, prepared replay, error
+    busy_changed = Signal()
 
     def __init__(self, parent: QObject) -> None:
         super().__init__(parent)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ki2-replay")
         self._active: tuple[int, Event, Future[PreparedReplay]] | None = None
-        self._pending: tuple[int, ReplaySource] | None = None
+        self._pending: tuple[int, ReplaySource | Path] | None = None
         self._closed = False
         self._timer = QTimer(self)
         self._timer.setInterval(15)
@@ -25,7 +33,7 @@ class ReplayPreparation(QObject):
     def busy(self) -> bool:
         return self._active is not None
 
-    def prepare(self, request_id: int, source: ReplaySource) -> None:
+    def prepare(self, request_id: int, source: ReplaySource | Path) -> None:
         if self._closed:
             return
         self.cancel()
@@ -34,11 +42,15 @@ class ReplayPreparation(QObject):
         else:
             self._pending = request_id, source
 
-    def _start(self, request_id: int, source: ReplaySource) -> None:
+    def _start(self, request_id: int, source: ReplaySource | Path) -> None:
         cancelled = Event()
-        future = self._executor.submit(prepare_replay, source, cancelled=cancelled.is_set)
+        if isinstance(source, Path):
+            future = self._executor.submit(_load_and_prepare, source, cancelled)
+        else:
+            future = self._executor.submit(prepare_replay, source, cancelled=cancelled.is_set)
         self._active = request_id, cancelled, future
         self._timer.start()
+        self.busy_changed.emit()
 
     def cancel(self) -> None:
         self._pending = None
@@ -64,6 +76,8 @@ class ReplayPreparation(QObject):
             if self._pending is not None:
                 pending, self._pending = self._pending, None
                 self._start(*pending)
+            else:
+                self.busy_changed.emit()
             return
         try:
             prepared = future.result()
@@ -71,3 +85,4 @@ class ReplayPreparation(QObject):
             self.completed.emit(request_id, None, exc)
         else:
             self.completed.emit(request_id, prepared, None)
+        self.busy_changed.emit()

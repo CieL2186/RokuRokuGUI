@@ -72,6 +72,8 @@ class GameController:
         self._status_before_reap: str | None = None
         self._gui_thread = QThread.currentThread()
         self._switching_match = False
+        self._replay_active = False
+        self._selection_revision = 0
 
         self.match_controller = MatchController(
             on_position_changed=self._refresh_view,
@@ -98,6 +100,41 @@ class GameController:
     def rematch_pending(self) -> bool:
         return self._pending_rematch is not None
 
+    @property
+    def replay_identity(self) -> tuple[int, int, int, int]:
+        match = self.match_controller
+        return match.match_id, self._series_id, match.revision, self._selection_revision
+
+    def replay_unavailable(self, *, current_match: bool = False) -> str | None:
+        match = self.match_controller
+        clock = self.match_clock
+        if (self._closing or self._switching_match or match.capture_busy
+                or match.state is GameState.PREPARING or self._after_reap is not None):
+            return "対局状態の更新完了後に棋譜を閲覧してください。"
+        if self._pending_rematch is not None or self._scheduled_rematch is not None:
+            return "指し直しの処理中は棋譜を閲覧できません。"
+        if match.has_active_search or (clock is not None and (
+            clock.current_side is not None or clock.turn_started_at is not None
+        )):
+            return "対局の終了後に棋譜を閲覧してください。"
+        if self._engines or self._awaiting_ready or self._status_before_reap is not None:
+            return "AIエンジンの回収完了後に棋譜を閲覧してください。"
+        if match.is_ended():
+            if current_match and match.position.phase != "対局":
+                return "配置が完了していないため、現在局の棋譜を閲覧できません。"
+            return None
+        if not current_match and match.is_unstarted:
+            player = match.current_player()
+            if isinstance(player, HumanPlayer) and not player.has_selection:
+                return None
+        return "対局の終了後に棋譜を閲覧してください。"
+
+    def set_replay_active(self, active: bool) -> None:
+        self._replay_active = active
+
+    def restore_live_presentation(self) -> None:
+        self._refresh_view(self.position)
+
     def capture_game_record(self) -> CapturedGameRecord:
         match = self.match_controller
         if QThread.currentThread() != self._gui_thread or self._switching_match or match.capture_busy:
@@ -113,15 +150,18 @@ class GameController:
     def new_game(self, position: Position | None = None) -> None:
         self._request_new_game(self._match_settings, position)
 
-    def new_game_from_settings(self, settings: dict[str, object]) -> None:
+    def new_game_from_settings(
+        self, settings: dict[str, object], *, on_accepted: Callable[[], None] | None = None,
+    ) -> None:
         if not isinstance(settings, dict):
             raise ValueError("対局設定は辞書で指定してください。")
-        self._request_new_game(settings, None)
+        self._request_new_game(settings, None, on_accepted=on_accepted)
 
     def _request_new_game(
-        self, settings: dict[str, object] | None, position: Position | None,
+        self, settings: dict[str, object] | None, position: Position | None, *,
+        on_accepted: Callable[[], None] | None = None,
     ) -> None:
-        if self._closing:
+        if self._closing or (self._replay_active and on_accepted is None):
             return
         end_settings = EndSettings.from_mapping(settings or {})
         match_clock = None
@@ -140,6 +180,10 @@ class GameController:
             settings = deepcopy(settings)
             match_clock = MatchClock(settings)
 
+        if on_accepted is not None:
+            on_accepted()
+        if self._closing or self._replay_active:
+            return
         self._pending_rematch = None
         self._after_reap = partial(
             self._begin_new_game, settings, position, match_clock=match_clock, end_settings=end_settings,
@@ -277,7 +321,7 @@ class GameController:
             QTimer.singleShot(0, self._continue_after_reap)
 
     def _continue_after_reap(self) -> None:
-        if self._engines or self._closing:
+        if self._engines or self._closing or self._replay_active:
             return
         action, self._after_reap = self._after_reap, None
         status, self._status_before_reap = self._status_before_reap, None
@@ -296,7 +340,7 @@ class GameController:
         QTimer.singleShot(0, partial(self._process_rematch, request))
 
     def _can_start_rematch(self, request: RematchRequest) -> bool:
-        return (not self._closing and not self._engines and self._after_reap is None
+        return (not self._closing and not self._replay_active and not self._engines and self._after_reap is None
                 and self._pending_rematch is request and request.series_id == self._series_id
                 and request.match_id == self.match_controller._match_id
                 and self.match_controller.is_ended())
@@ -355,7 +399,7 @@ class GameController:
                              end_settings=match.end_settings, rematch=True)
 
     def human_turn_to_resign(self) -> HumanTurn | None:
-        if self._closing or self._after_reap is not None:
+        if self._replay_active or self._closing or self._after_reap is not None:
             return None
         return self.match_controller.human_turn()
 
@@ -365,6 +409,8 @@ class GameController:
         return self.match_controller.submit_human_resignation(turn)
 
     def can_interrupt_match(self) -> bool:
+        if self._replay_active:
+            return False
         if self._pending_rematch is not None:
             return not self._closing
         return (
@@ -375,13 +421,15 @@ class GameController:
         )
 
     def interrupt_match(self) -> None:
+        if self._replay_active:
+            return
         if self._pending_rematch is not None and not self._closing:
             self._cancel_rematch()
         elif self.can_interrupt_match():
             self.match_controller.interrupt("対局を中断しました。")
 
     def handle_square_clicked(self, square: str) -> None:
-        if self.match_controller.state != GameState.WAIT_HUMAN:
+        if self._replay_active or self.match_controller.state != GameState.WAIT_HUMAN:
             return
         
         player = self.match_controller.current_player()
@@ -392,7 +440,7 @@ class GameController:
         player.handle_square_clicked(square)
 
     def select_hand_piece(self, side_or_piece: str, piece: str | None = None) -> None:
-        if self.match_controller.state != GameState.WAIT_HUMAN:
+        if self._replay_active or self.match_controller.state != GameState.WAIT_HUMAN:
             return
 
         player = self.match_controller.current_player()
@@ -403,6 +451,8 @@ class GameController:
         player.select_hand_piece(side_or_piece, piece)
 
     def handle_promotion_choice(self, promote: bool) -> None:
+        if self._replay_active:
+            return
         if self.match_controller.state != GameState.WAIT_HUMAN:
             self._clear_promotion_ui()
             return
@@ -416,6 +466,8 @@ class GameController:
         player.handle_promotion_choice(promote)
 
     def cancel_promotion_choice(self) -> None:
+        if self._replay_active:
+            return
         player = self.match_controller.current_player()
 
         if player is None or not player.is_human:
@@ -424,7 +476,7 @@ class GameController:
         player.cancel_promotion_choice()
 
     def undo_move(self) -> None:
-        if (self._closing or self._after_reap is not None
+        if (self._replay_active or self._closing or self._after_reap is not None
                 or self.match_controller.state == GameState.PREPARING):
             return
         self.clear_human_selection()
@@ -464,7 +516,7 @@ class GameController:
             self._start_engines()
 
     def submit_human_move(self, move: Move) -> bool:
-        return self.match_controller.submit_move(move)
+        return not self._replay_active and self.match_controller.submit_move(move)
 
     def clear_human_selection(self) -> None:
         for player in (self.black_player, self.white_player):
@@ -528,6 +580,7 @@ class GameController:
             self._board_widget.clear_selection()
 
     def _set_board_selection(self, square: str | None, targets: list[str]) -> None:
+        self._selection_revision += 1
         if hasattr(self._board_widget, "set_selected_square"):
             self._board_widget.set_selected_square(square)
 
@@ -546,18 +599,22 @@ class GameController:
 
         return self.match_clock.display_text()
 
-    def drain_ai_turns(self) -> bool:
+    def drain_ai_turns(self, *, preserve_unstarted: bool = False) -> bool:
         if not self._closing:
             self._closing = True
             self._pending_rematch = None
             self._after_reap = None
-            self.match_controller.interrupt("GUIを終了しています。")
+            match = self.match_controller
+            if not match.is_ended() and not (preserve_unstarted and match.is_unstarted):
+                match.interrupt("GUIを終了しています。")
         return bool(self._engines)
     
     def is_ended(self) -> bool:
         return self.match_controller.is_ended()
     
     def check_timeout(self) -> bool:
+        if self._replay_active:
+            return False
         timed_out = self.match_controller.check_timeout()
 
         if timed_out:
@@ -594,7 +651,7 @@ class GameController:
         return "先手" if side == "black" else "後手"
     
     def cancel_hand_selection(self, side: str | None = None) -> None:
-        if self.match_controller.state != GameState.WAIT_HUMAN:
+        if self._replay_active or self.match_controller.state != GameState.WAIT_HUMAN:
             return
         player = self.match_controller.current_player()
         if player is None or not player.is_human:
@@ -617,6 +674,11 @@ class HumanPlayer:
     @property
     def is_human(self) -> bool:
         return True
+
+    @property
+    def has_selection(self) -> bool:
+        return (self._selected_square is not None or self._selected_hand_piece is not None
+                or self._pending_promotion_moves is not None)
 
     @property
     def position(self) -> Position:

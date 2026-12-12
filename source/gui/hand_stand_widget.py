@@ -38,6 +38,7 @@ class HandStandWidget(QWidget):
         self.hands: dict[str, int] = {}
         self.selected_piece: str | None = None
         self.active = False
+        self.input_enabled = True
         self._flipped = False
         self._display_transform: geometry.DisplayTransform | None = None
         self._images = images if images is not None else BoardImages()
@@ -113,6 +114,9 @@ class HandStandWidget(QWidget):
         return None
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self.input_enabled:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.RightButton:
             self.hand_cancel_requested.emit(self.side)
         elif event.button() == Qt.MouseButton.LeftButton and self.active:

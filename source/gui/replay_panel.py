@@ -1,0 +1,282 @@
+"""Replay controls and plain-text information for a recorded game."""
+
+from enum import Enum
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QResizeEvent
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QGridLayout, QLabel, QPlainTextEdit, QPushButton,
+    QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from source.engine.search_limits import SEARCH_MODE_LABELS, SearchMode
+from source.gui.move_list_widget import MoveListWidget
+from source.kifu.ki2_diagnostics import Ki2AnnotationSection
+from source.kifu.ki2_reader import Ki2LoadResult
+from source.kifu.model import ClockSampleKind, RecordOutcome, RecordedResult, RecordState, SeatTimes
+from source.kifu.replay import ReplaySession, ReplaySource
+
+
+_UNRECORDED = "未記録"
+_SIDE = {"black": "先手", "white": "後手"}
+_STATE = {
+    RecordState.UNKNOWN: _UNRECORDED, RecordState.IN_PROGRESS: "対局途中",
+    RecordState.INTERRUPTED: "中断", RecordState.FINISHED: "終局",
+}
+_OUTCOME = {
+    RecordOutcome.BLACK_WIN: "先手勝ち", RecordOutcome.WHITE_WIN: "後手勝ち",
+    RecordOutcome.DRAW: "引き分け", RecordOutcome.NO_OUTCOME: "勝敗なし",
+}
+_REASON = {
+    "checkmate": "詰み", "resignation": "投了", "timeout": "時間切れ", "illegal_move": "反則手",
+    "engine_error": "エンジン異常", "internal_error": "内部異常", "interrupted": "中断",
+    "no_legal_move": "合法手なし", "repetition": "千日手", "perpetual_check": "連続王手",
+    "mutual_perpetual_check": "双方の連続王手", "mutual_entry": "相入玉",
+}
+_ADJUDICATION = {
+    "restart": "同じ先後で指し直し", "swap": "先後を交換して指し直し",
+    "black_loses": "先手負け", "white_loses": "後手負け", "impasse": "持将棋",
+}
+_CLOCK_MODE = {
+    "none": "時間制限なし", "main_time": "持ち時間", "byoyomi": "秒読み", "increment": "フィッシャー加算",
+}
+_RESAVE_REASON = {
+    "unknown_metadata_version": "未対応の追加情報バージョン",
+    "unknown_metadata_extras": "未解釈の追加情報",
+}
+
+
+def _value(value: object, unit: str = "") -> str:
+    if value is None:
+        return _UNRECORDED
+    if isinstance(value, bool):
+        return "有効" if value else "無効"
+    if value == "":
+        return "（空欄）"
+    return f"{value}{unit}"
+
+
+def _enum(value: Enum | None, labels: dict[str, str]) -> str:
+    return _UNRECORDED if value is None else labels.get(value.value, value.value)
+
+
+def _times(times: SeatTimes | None) -> str:
+    if times is None:
+        return _UNRECORDED
+    return f"先手 {_value(times.black_ms, ' ms')} ／ 後手 {_value(times.white_ms, ' ms')}"
+
+
+def _record_result(result: RecordedResult) -> str:
+    return _STATE[result.state] if result.outcome is None else _OUTCOME[result.outcome]
+
+
+def detail_text(source: ReplaySource) -> str:
+    record = source.record
+    result = record.result
+    lines = [
+        f"開始日時：{_value(record.started_at)}",
+        f"棋譜全体の記録結果：{_record_result(result)}",
+        f"終局理由：{_enum(result.reason, _REASON)}",
+        f"裁定：{_enum(result.adjudication, _ADJUDICATION)}",
+    ]
+    score = result.impasse
+    if score is not None:
+        lines.extend((
+            f"持将棋の採点：先手 {_value(score.black_points, '点')} ／ 後手 {_value(score.white_points, '点')}",
+            f"基準点：{_value(score.threshold, '点')} ／ 採点：{_value(score.valid)}",
+        ))
+    for seat, player in (("先手", record.black), ("後手", record.white)):
+        kind = _enum(player.kind, {"human": "人間", "ai": "AI"})
+        lines.extend(("", f"{seat}：{_value(player.name)}", f"対局者の種類：{kind}"))
+        engine = player.engine
+        if engine is None:
+            lines.append(f"エンジン情報：{_UNRECORDED}")
+        else:
+            lines.extend((f"エンジン名：{_value(engine.name)}", f"作者：{_value(engine.author)}",
+                          f"バージョン：{_value(engine.version)}"))
+        search = player.search
+        if search is None:
+            lines.append(f"探索条件：{_UNRECORDED}")
+        else:
+            lines.append(f"探索方式：{SEARCH_MODE_LABELS[search.mode]}")
+            if search.mode is not SearchMode.CLOCK:
+                unit = " ms" if search.mode is SearchMode.MOVETIME else ""
+                lines.append(f"探索値：{_value(search.value, unit)}")
+            lines.append(f"応答監視上限：{_value(search.response_limit_ms, ' ms')}")
+    metadata = record.metadata
+    clock = metadata.clock_settings if metadata else None
+    sample = metadata.clock_snapshot if metadata else None
+    end = metadata.end_settings if metadata else None
+    lines.extend(("", "時計（棋譜の記録）"))
+    if clock is None:
+        lines.append(f"開始時の時計設定：{_UNRECORDED}")
+    else:
+        lines.extend((
+            f"開始時の時計方式：{_enum(clock.mode, _CLOCK_MODE)}",
+            f"初期持ち時間：{_times(clock.main)}",
+            f"秒読み：{_times(clock.byoyomi)}",
+            f"加算：{_times(clock.increment)}",
+            f"時間切れ負け：{_value(clock.lose_on_time)}",
+        ))
+    save = sample if sample is not None and sample.kind is ClockSampleKind.SAVE else None
+    finish = sample if sample is not None and sample.kind is ClockSampleKind.END else None
+    visible = _UNRECORDED
+    if save is not None and save.visible_side is not None:
+        visible = f"{_SIDE[save.visible_side]} {_value(save.visible_remaining_ms, ' ms')}"
+    lines.extend((
+        f"保存時の確定残高：{_times(save.committed if save else None)}",
+        f"保存時の表示残高：{visible}",
+        f"終局時の確定残高：{_times(finish.committed if finish else None)}",
+        "各手の消費時間：未記録",
+        "",
+        "終局条件",
+    ))
+    if end is None:
+        lines.append(_UNRECORDED)
+    else:
+        lines.extend((
+            f"千日手の裁定：{_enum(end.repetition_adjudication, _ADJUDICATION)}",
+            f"相入玉：{_value(end.mutual_entry_enabled)}",
+            f"相入玉の継続手数：{_value(end.mutual_entry_plies, '手')}",
+            f"相入玉の裁定：{_enum(end.mutual_entry_adjudication, _ADJUDICATION)}",
+            f"持将棋の点数判定：{_value(end.impasse_scoring_enabled)}",
+            f"持将棋の基準点：{_value(end.impasse_threshold, '点')}",
+            f"自動指し直し：{_value(end.automatic_restart)}",
+            f"指し直し上限：{_value(end.restart_limit, '回')}",
+        ))
+    if isinstance(source, Ki2LoadResult):
+        _add_file_details(lines, source)
+    return "\n".join(lines)
+
+
+def _add_file_details(lines: list[str], source: Ki2LoadResult) -> None:
+    facts = source.facts
+    mate = ("詰み、" + _OUTCOME[facts.checkmate_winner] if facts.checkmate_winner is not None
+            else "合法手なし（王手なし）" if facts.stalemate else "詰み・合法手なしの検出なし")
+    lines.extend(("", f"読み込み時に確認した最終盤面：{mate}"))
+    if source.file_source is not None:
+        lines.append(f"読込元：{source.file_source.path.name}")
+    lines.extend(("", "読込警告"))
+    lines.extend(f"{warning.location.line}行：{warning.detail}" for warning in source.warnings)
+    if not source.warnings:
+        lines.append("なし")
+    if source.resave_restrictions:
+        reasons = "、".join(_RESAVE_REASON.get(restriction.value, restriction.value)
+                          for restriction in source.resave_restrictions)
+        lines.append(f"再保存制限あり：{reasons}")
+    else:
+        lines.append("再保存制限なし")
+    if source.metadata_source is not None:
+        lines.extend(("", f"追加情報の原文（{source.metadata_source.location.line}行）", source.metadata_source.text))
+    if source.annotations:
+        lines.extend(("", "コメント・未知ヘッダー"))
+        for note in source.annotations:
+            anchor = note.anchor
+            where = "位置不明"
+            if anchor is not None:
+                if anchor.section is Ki2AnnotationSection.MOVES:
+                    where = f"{anchor.after_ply}手目の後"
+                elif anchor.section is Ki2AnnotationSection.RESULT:
+                    where = "結果行の後"
+                else:
+                    where = "ヘッダー" if anchor.after_header is None else f"ヘッダー・{anchor.after_header}の後"
+            lines.extend((f"{note.location.line}行（{where}）", note.text))
+
+
+class ReplayPanel(QWidget):
+    seek_requested = Signal(int)
+    return_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._player_names = ""
+        self._source: ReplaySource | None = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(QLabel("棋譜閲覧"))
+        self.names_label = QLabel()
+        self.names_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.turn_label = QLabel()
+        self.result_label = QLabel()
+        for label in (self.names_label, self.turn_label, self.result_label):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(label)
+        buttons = QGridLayout()
+        buttons.setSpacing(4)
+        layout.addLayout(buttons)
+        self.first_button = QPushButton("初期局面")
+        self.back_button = QPushButton("1手戻る")
+        self.next_button = QPushButton("1手進む")
+        self.last_button = QPushButton("最終局面")
+        self.return_button = QPushButton("対局画面へ")
+        self.detail_button = QPushButton("対局情報…")
+        for index, button in enumerate((self.first_button, self.back_button, self.next_button,
+                                       self.last_button, self.return_button, self.detail_button)):
+            buttons.addWidget(button, index // 2, index % 2)
+        self.move_list = MoveListWidget(follow_selection_on_resize=True)
+        self.move_list.setUniformItemSizes(True)
+        self.move_list.setMinimumHeight(72)
+        layout.addWidget(self.move_list, 1)
+
+        self.move_list.currentRowChanged.connect(self.seek_requested)
+        self.first_button.clicked.connect(lambda: self.seek_requested.emit(0))
+        self.back_button.clicked.connect(lambda: self.seek_requested.emit(self.move_list.currentRow() - 1))
+        self.next_button.clicked.connect(lambda: self.seek_requested.emit(self.move_list.currentRow() + 1))
+        self.last_button.clicked.connect(lambda: self.seek_requested.emit(self.move_list.count() - 1))
+        self.return_button.clicked.connect(self.return_requested)
+        self.detail_button.clicked.connect(self._show_details)
+
+    def show_record(self, session: ReplaySession) -> None:
+        self._source = session.prepared.source
+        record = self._source.record
+        names = f"先手 {_value(record.black.name)} ／ 後手 {_value(record.white.name)}"
+        self._player_names = " ".join(names.split())
+        self._update_names()
+        self.result_label.setText(f"記録結果：{_record_result(record.result)}")
+        self.move_list.set_replay_moves(session.prepared.move_labels)
+
+    def show_ply(self, session: ReplaySession) -> None:
+        ply, total = session.ply, session.total_plies
+        self.turn_label.setText(f"手番：{_SIDE[session.frame.side_to_move]}　{ply} / {total}手")
+        for button in (self.first_button, self.back_button):
+            button.setEnabled(ply > 0)
+        for button in (self.next_button, self.last_button):
+            button.setEnabled(ply < total)
+        self.move_list.select_replay_ply(ply)
+
+    def clear_record(self) -> None:
+        self._source = None
+        self._player_names = ""
+        self.names_label.clear()
+        self.turn_label.clear()
+        self.result_label.clear()
+        self.move_list.clear()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._update_names()
+
+    def _update_names(self) -> None:
+        text = self.names_label.fontMetrics().elidedText(
+            self._player_names, Qt.TextElideMode.ElideRight, self.names_label.width(),
+        )
+        self.names_label.setText(text)
+
+    def _show_details(self) -> None:
+        if self._source is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("対局情報")
+        dialog.resize(560, 480)
+        layout = QVBoxLayout(dialog)
+        details = QPlainTextEdit(dialog)
+        details.setReadOnly(True)
+        details.setPlainText(detail_text(self._source))
+        layout.addWidget(details)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
+        close.button(QDialogButtonBox.StandardButton.Close).setText("閉じる")
+        close.rejected.connect(dialog.reject)
+        layout.addWidget(close)
+        dialog.exec()
+        dialog.deleteLater()

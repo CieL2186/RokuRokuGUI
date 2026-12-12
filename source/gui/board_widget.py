@@ -24,6 +24,7 @@ class BoardWidget(QWidget):
         self._highlight_squares: set[str] = set()
         self._last_move: Move | None = None
         self._flipped = False
+        self.input_enabled = True
         self._display_transform: geometry.DisplayTransform | None = None
         self._images = images if images is not None else BoardImages()
         self._board_pixmap = self._images.get("board/66board.png")
@@ -43,9 +44,10 @@ class BoardWidget(QWidget):
             return self._display_transform
         return geometry.fit_transform(QRectF(self.rect()), geometry.BOARD_WIDTH, geometry.BOARD_HEIGHT)
 
-    def set_board(self, board: dict[str, str | None]) -> None:
+    def set_board(self, board: dict[str, str | None], *, debug: bool = True) -> None:
         self._board = board.copy()
-        print("board pieces =", {k: v for k, v in self._board.items() if v is not None})
+        if debug:
+            print("board pieces =", {k: v for k, v in self._board.items() if v is not None})
         self.update()
 
     def set_selected_square(self, square: str | None) -> None:
@@ -66,6 +68,10 @@ class BoardWidget(QWidget):
         if move != self._last_move:
             self._last_move = move
             self.update()
+
+    @property
+    def last_move(self) -> Move | None:
+        return self._last_move
 
     @property
     def last_move_squares(self) -> tuple[str, ...]:
@@ -101,6 +107,9 @@ class BoardWidget(QWidget):
         return rect.toRect() if rect is not None else None
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self.input_enabled:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             point = event.position()
             square = self.get_square_at_position(point.x(), point.y())

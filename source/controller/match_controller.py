@@ -78,6 +78,8 @@ class HumanTurn:
 def _committing_match_state(method):
     @wraps(method)
     def update(self, *args, **kwargs):
+        if not self._commit_depth:
+            self._revision += 1
         self._commit_depth += 1
         try:
             return method(self, *args, **kwargs)
@@ -117,6 +119,7 @@ class MatchController:
         self.started_at: datetime | None = None
         self._implicit_start = False
         self._commit_depth = 0
+        self._revision = 0
 
     @property
     def match_id(self) -> int:
@@ -125,6 +128,20 @@ class MatchController:
     @property
     def capture_busy(self) -> bool:
         return self._commit_depth > 0
+
+    @property
+    def revision(self) -> int:
+        return self._revision
+
+    @property
+    def has_active_search(self) -> bool:
+        return self._active_search is not None
+
+    @property
+    def is_unstarted(self) -> bool:
+        return (self._implicit_start and self.started_at is None and self.result is None
+                and self.state is GameState.WAIT_HUMAN and self.position.phase == "配置"
+                and not self.position.move_history)
 
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None

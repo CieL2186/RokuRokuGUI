@@ -191,8 +191,11 @@ def _format_direction(origins: tuple[_Origin, ...], origin: _Origin) -> str:
     raise Ki2AmbiguousMoveError("この着手の移動元をKI2表記で区別できません。")
 
 
-def format_move(position: Position, move: Move, previous_to: str | None = None) -> str:
-    """Write one legal battle move using the GAT convention for omitted 不成."""
+def format_move(
+    position: Position, move: Move, previous_to: str | None = None, *,
+    show_nonpromotion: bool = False,
+) -> str:
+    """Format a legal move, optionally showing an explicitly declined promotion."""
     if not _is_square(move.to_square):
         raise Ki2NoLegalMoveError("着手の移動先が盤外です。")
     if move.is_drop:
@@ -213,6 +216,8 @@ def format_move(position: Position, move: Move, previous_to: str | None = None) 
         if origin is None:
             raise Ki2NoLegalMoveError("盤上の着手が合法ではありません。")
         suffix = _format_direction(origins, origin) + ("成" if move.promote else "")
+        if show_nonpromotion and not move.promote and any(candidate.promote for candidate in origin.moves):
+            suffix += "不成"
 
     if move.to_square == previous_to:
         target = "同" if suffix else "同　"

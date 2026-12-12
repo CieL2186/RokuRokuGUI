@@ -44,6 +44,10 @@ class BoardDisplayGroup(QWidget):
         self.black_hand_stand.set_active(side == "black")
         self.white_hand_stand.set_active(side == "white")
 
+    def set_input_enabled(self, enabled: bool) -> None:
+        for widget in (self.board_widget, self.black_hand_stand, self.white_hand_stand):
+            widget.input_enabled = enabled
+
     def set_flipped(self, flipped: bool) -> None:
         if self.board_widget.is_flipped() == flipped:
             return

@@ -42,6 +42,13 @@ def save_destination(raw_path: str) -> Path:
     return path.absolute()
 
 
+def filename_part(value: str, fallback: str, max_units: int) -> str:
+    clean = _INVALID_NAME.sub("_", value)
+    clean = re.sub(r"[\x7f-\x9f]", "_", clean).strip(" .")
+    clean = clean.encode("utf-16-le", errors="ignore")[:max_units * 2].decode("utf-16-le", errors="ignore")
+    return clean.rstrip(" .") or fallback
+
+
 def suggested_filename(started_at: datetime | None, *names: str | None, source: Path | None = None) -> str:
     if source is not None:
         stem, ending = source.stem, "-copy"
@@ -49,8 +56,7 @@ def suggested_filename(started_at: datetime | None, *names: str | None, source: 
         stamp = (started_at or datetime.now()).strftime("%Y%m%d-%H%M%S")
         stem = "_".join((f"66棋譜_{stamp}", *(name for name in names if isinstance(name, str) and name)))
         ending = ""
-    stem = _INVALID_NAME.sub("_", stem).strip(" .") or "66棋譜"
-    stem = stem.encode("utf-16-le")[:180].decode("utf-16-le", errors="ignore").rstrip(" .")
+    stem = filename_part(stem, "66棋譜", 90)
     if PureWindowsPath(stem + ending).is_reserved():
         stem = "_" + stem
     return stem + ending + ".ki2"
@@ -84,6 +90,15 @@ class KifuDialogs:
         dialog = self._file_dialog("棋譜を開く", self.directory("open"))
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         dialog.setNameFilter("KI2棋譜 (*.ki2 *.KI2)")
+        try:
+            return Path(dialog.selectedFiles()[0]).absolute() if dialog.exec() else None
+        finally:
+            dialog.deleteLater()
+
+    def choose_directory(self, title: str, initial: Path | None = None) -> Path | None:
+        dialog = self._file_dialog(title, initial or Path.home())
+        dialog.setFileMode(QFileDialog.FileMode.Directory)
+        dialog.setOption(QFileDialog.Option.ShowDirsOnly)
         try:
             return Path(dialog.selectedFiles()[0]).absolute() if dialog.exec() else None
         finally:
@@ -124,11 +139,11 @@ class KifuDialogs:
         finally:
             dialog.deleteLater()
 
-    def choose_exit(self) -> str:
+    def choose_exit(self, detail: str = "棋譜を保存しています。終了方法を選んでください。") -> str:
         dialog = QMessageBox(self.parent)
         dialog.setWindowTitle("保存中の終了")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText("棋譜を保存しています。終了方法を選んでください。")
+        dialog.setText(detail)
         wait = dialog.addButton("保存を待って終了", QMessageBox.ButtonRole.AcceptRole)
         cancel = dialog.addButton("保存を取り消して終了", QMessageBox.ButtonRole.DestructiveRole)
         back = dialog.addButton("戻る", QMessageBox.ButtonRole.RejectRole)

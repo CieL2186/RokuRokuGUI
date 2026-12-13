@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from functools import wraps
+import logging
 
 from source.core.impasse import (
     ImpasseDecision,
@@ -95,6 +96,7 @@ class MatchController:
         on_move_played: Callable[[str, Move], None] | None = None,
         on_status_changed: Callable[[str], None] | None = None,
         on_game_over: Callable[[str | None], None] | None = None,
+        on_end_committed: Callable[[GameState, MatchResult], None] | None = None,
     ) -> None:
         self.position = Position()
         self.state = GameState.READY
@@ -106,6 +108,7 @@ class MatchController:
         self.on_move_played = on_move_played
         self.on_status_changed = on_status_changed
         self.on_game_over = on_game_over
+        self._on_end_committed = on_end_committed
         self.match_clock: MatchClock | None = None
         self._match_id = 0
         self._turn_id = 0
@@ -459,11 +462,17 @@ class MatchController:
         if self.is_ended():
             return
 
+        previous_state = self.state
         self.result = result
         self._active_search = None
         self.state = GameState.ENDED
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
+        if self._on_end_committed is not None:
+            try:
+                self._on_end_committed(previous_state, result)
+            except Exception:
+                logging.getLogger(__name__).exception("終局時の棋譜受付に失敗しました。")
         self._set_status(self._result_message(result))
 
         if self.on_game_over is not None:

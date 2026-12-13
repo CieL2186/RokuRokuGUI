@@ -22,16 +22,20 @@ from PySide6.QtWidgets import (
 
 
 from source.controller.game_controller import GameController
+from source.gui.autosave_preferences import load_autosave_preferences, store_autosave_preferences
+from source.gui.autosave_status import AutosaveDetailsDialog
 from source.gui.board_display_group import BoardDisplayGroup
 from source.gui.move_list_widget import MoveListWidget
 from source.gui.match_setting_dialog import MatchSettingDialog
 from source.gui.debug_window import DebugWindow
 from source.gui.kifu_io import KifuFileActions
+from source.gui.kifu_save_manager import AUTOSAVE_LIMIT
 from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
 from source.core.move import Move
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
 from source.kifu.ki2_reader import Ki2LoadResult
+from source.kifu.autosave import AutosaveSettings
 from source.kifu.live_record import CapturedGameRecord
 from source.kifu.replay import PreparedReplay, ReplayCancelled, ReplaySession, ReplaySource
 
@@ -89,6 +93,8 @@ class MainWindow(QMainWindow):
         self._match_dialog_active = False
         self._rematch_dialog_active = False
         self._closing_window = False
+        self._close_discard = False
+        self.exit_save_review = False
         self._deferred_replay: tuple[int, PreparedReplay | None, Exception | None] | None = None
         self._notice_action: Callable[[], object] | None = None
         self._notice_detail: Callable[[], object] | None = None
@@ -97,6 +103,14 @@ class MainWindow(QMainWindow):
         self.file_actions = KifuFileActions(self, kifu_settings)
 
         self._setup_ui()
+        self.autosave_status = QLabel()
+        self.autosave_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.autosave_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.statusBar().addWidget(self.autosave_status, 1)
+        autosave_detail = QPushButton("自動保存の詳細…")
+        autosave_detail.clicked.connect(self._show_autosave_details)
+        self.statusBar().addPermanentWidget(autosave_detail)
+        self._autosave_details: AutosaveDetailsDialog | None = None
         self._setup_promotion_widget()
         self.board_display_group.geometry_changed.connect(self._reposition_promotion_widget)
 
@@ -126,10 +140,13 @@ class MainWindow(QMainWindow):
             debug_log_callback=self.debug_window.append_log,
             confirm_rematch=self._confirm_rematch,
             turn_side_callback=self.board_display_group.set_turn_side,
+            on_autosave=self.file_actions.saves.submit_auto,
+            autosave_backlogged=self.file_actions.saves.backlogged,
         )
 
         self._connect_signals()
         self._replay_preparation.busy_changed.connect(self._update_match_actions)
+        self.file_actions.saves.changed.connect(self._autosave_changed)
         self.interrupt_match_action.triggered.connect(self.controller.interrupt_match)
         self._update_match_actions()
 
@@ -327,6 +344,63 @@ class MainWindow(QMainWindow):
         )
         self.open_kifu_action.setEnabled(self.file_actions.open_unavailable() is None)
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
+        self.match_action.setEnabled(not self._closing_window)
+        self.undo_button.setEnabled(not self._closing_window)
+        self._refresh_autosave_status()
+
+    def _refresh_autosave_status(self) -> None:
+        saves = self.file_actions.saves
+        enabled = "有効" if self.controller.autosave_settings.enabled else "無効"
+        text = (f"自動保存 {enabled} ｜ 保存中 {saves.auto_running}・待機 {saves.auto_waiting}"
+                f" ｜ 成功 {saves.succeeded}・失敗 {saves.failed}・未保存 {saves.unsaved}")
+        if self.controller.rematch_held_for_autosave:
+            text += " ｜ 指し直し保留（保存待ち）"
+        if self.exit_save_review:
+            text += " ｜ 終了保留（未保存の確認）"
+        elif self._closing_window:
+            text += " ｜ 終了処理中"
+        self.autosave_status.setText(text)
+        self.autosave_status.setToolTip(text)
+
+    def _autosave_changed(self) -> None:
+        self.controller.resume_autosave_rematch()
+        self._update_match_actions()
+        if self._closing_window and self.exit_save_review and not (
+            self.file_actions.saves.busy or self._exit_has_unsaved()
+        ):
+            self.exit_save_review = False
+            self._close_retry.start(0)
+
+    def _show_autosave_details(self) -> None:
+        if self._autosave_details is None:
+            self._autosave_details = AutosaveDetailsDialog(self)
+            self._autosave_details.destroyed.connect(self._clear_autosave_details)
+        self._autosave_details.refresh()
+        self._autosave_details.show()
+        self._autosave_details.raise_()
+
+    def _clear_autosave_details(self) -> None:
+        self._autosave_details = None
+
+    def autosave_exit_state(self) -> tuple:
+        saves = self.file_actions.saves
+        pending = saves.auto_running + saves.auto_waiting
+        final = self.controller.can_autosave_interruption()
+        if pending or final or saves.unsaved:
+            return pending, final, saves.unsaved, saves.accepted, self.file_actions.saving is not None
+        return ()
+
+    def autosave_exit_message(self) -> str:
+        pending, final, unsaved, _, manual = self.autosave_exit_state()
+        text = (f"自動保存の未処理 {pending}件、手動保存 {int(manual)}件、保存できなかった棋譜 {unsaved}件です。"
+                "\n保存を取り消して終了すると、未公開の棋譜が未保存になります。")
+        if final:
+            text += ("\n終了により現在局を中断します。「待って終了」では現在局を自動保存し、"
+                     "「取り消して終了」では現在局も未保存になります。")
+        return text
+
+    def _exit_has_unsaved(self) -> bool:
+        return bool(self.file_actions.saves.unsaved or self.file_actions.exit_failed_plan)
 
     def open_identity(self) -> tuple:
         return self._view_generation, self.controller.replay_identity
@@ -575,28 +649,55 @@ class MainWindow(QMainWindow):
         self.promotion_widget.show()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self.file_actions.may_close():
+        saves = self.file_actions.saves
+        if not self._closing_window:
+            if self._match_dialog_active or not self.file_actions.may_close():
+                event.ignore()
+                return
+            preserve_unstarted = self._replay is not None or self._replay_request is not None
+            self._closing_window = True
+            self._close_discard = self.file_actions._exit_mode == "cancel"
+            self.clock_timer.stop()
+            self._match_action_refresh.stop()
+            self._cancel_replay_request()
+            self._replay = None
+            self.replay_panel.clear_record()
+            self._replay_preparation.shutdown()
+            # Interrupting the live match can submit one last autosave.
+            self.controller.drain_ai_turns(preserve_unstarted=preserve_unstarted)
+            self.clock_label.setText(self.controller.get_clock_display_text())
+            saves.seal(discard=self._close_discard)
+            self._update_match_actions()
+        elif self.exit_save_review and self._exit_has_unsaved():
+            if self.file_actions.dialog is not None:
+                event.ignore()
+                return
+            with self.file_actions._using_dialog("exit_review"):
+                discard = self.file_actions.dialogs.confirm(
+                    "未保存の棋譜", "未保存の棋譜を残して終了しますか？ 公開済みファイルは維持されます。",
+                    "未保存を承認して終了",
+                )
+            if not discard:
+                event.ignore()
+                return
+            self._close_discard = True
+            saves.seal(discard=True)
+
+        if self.controller.drain_ai_turns() or self._replay_preparation.busy or saves.busy:
             event.ignore()
-            return
-        preserve_unstarted = self._replay is not None or self._replay_request is not None
-        self._closing_window = True
-        self.clock_timer.stop()
-        self._match_action_refresh.stop()
-        self._cancel_replay_request()
-        self._replay = None
-        self.replay_panel.clear_record()
-        self._replay_preparation.shutdown()
-        self.file_actions.worker.shutdown()
-        engines = self.controller.drain_ai_turns(preserve_unstarted=preserve_unstarted)
-        if engines or self._replay_preparation.busy or self.file_actions.worker.busy:
-            event.ignore()
-            if self.isEnabled():
-                self.setEnabled(False)
-                self._set_status("バックグラウンド処理の終了を待っています。")
             if not self._close_retry.isActive():
                 self._close_retry.start(50)
             return
         self._close_retry.stop()
+        if self._exit_has_unsaved() and not self._close_discard:
+            self.exit_save_review = True
+            self._refresh_autosave_status()
+            self._show_autosave_details()
+            event.ignore()
+            return
+        saves.worker.shutdown()
+        if self._autosave_details is not None:
+            self._autosave_details.close()
         self.debug_window.close()
         super().closeEvent(event)
 
@@ -617,15 +718,20 @@ class MainWindow(QMainWindow):
         if confirm == QMessageBox.StandardButton.Yes:
             self.controller.resign(turn)
 
-    def _confirm_rematch(self, status, method) -> bool:
+    def _confirm_rematch(self, status, method) -> bool | None:
         self._rematch_dialog_active = True
         self._update_match_actions()
         try:
-            return QMessageBox.question(
+            approved = QMessageBox.question(
                 self, "指し直しの確認", f"{status}\n{method.value}を開始しますか？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             ) == QMessageBox.StandardButton.Yes
+            if not approved:
+                return False
+            if not self._confirm_autosave_capacity(self.controller.autosave_settings.enabled):
+                return None
+            return True
         finally:
             self._rematch_dialog_active = False
             self._update_match_actions()
@@ -636,14 +742,37 @@ class MainWindow(QMainWindow):
         self._match_dialog_active = True
         self._update_match_actions()
         try:
+            preferences = self.file_actions.dialogs.settings
+            self.match_setting_dialog.load_autosave_settings(load_autosave_preferences(preferences))
             if self.match_setting_dialog.exec():
                 settings = self.match_setting_dialog.get_settings()
-                self.controller.new_game_from_settings(settings, on_accepted=self.leave_replay)
+                next_autosave = settings.get("autosave", AutosaveSettings())
+                if not isinstance(next_autosave, AutosaveSettings):
+                    raise ValueError("自動保存設定が不正です。")
+                if not self._confirm_autosave_capacity(next_autosave.enabled or self.controller.can_autosave_interruption()):
+                    return
+
+                def accepted() -> None:
+                    self.leave_replay()
+                    if self.match_setting_dialog.autosave_to_remember is not None:
+                        store_autosave_preferences(preferences, self.match_setting_dialog.autosave_to_remember)
+
+                self.controller.new_game_from_settings(settings, on_accepted=accepted)
         except ValueError as exc:
             self._show_replay_notice(f"対局設定を適用できませんでした。\n{exc}")
         finally:
             self._match_dialog_active = False
             self._update_match_actions()
+
+    def _confirm_autosave_capacity(self, needs_slot: bool) -> bool:
+        if not needs_slot or self.file_actions.saves.normal_count < AUTOSAVE_LIMIT:
+            return True
+        return self.file_actions.dialogs.confirm(
+            "自動保存の待機枠が満杯です",
+            "今進めると、中断する局や次に終局する局の棋譜を自動保存できない場合があります。"
+            "\n戻るを選ぶと、保存を待ってから再度操作できます。",
+            "未保存の可能性を承知して進める",
+        )
 
     # =========================
     # 表示UI

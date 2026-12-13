@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QSettings, QTimer
 
 from source.gui.kifu_dialogs import KifuDialogs, save_destination, suggested_filename
-from source.gui.kifu_save_worker import KifuSaveWorker
+from source.gui.kifu_save_manager import KifuSaveManager
 from source.kifu.file_identity import inspect_target
 from source.kifu.ki2_diagnostics import Ki2ReadError, Ki2SaveError, Ki2SaveErrorKind
 from source.kifu.ki2_reader import Ki2LoadResult
@@ -90,12 +90,14 @@ class KifuFileActions:
     def __init__(self, window: "MainWindow", settings: QSettings | None = None) -> None:
         self.window = window
         self.dialogs = KifuDialogs(window, settings)
-        self.worker = KifuSaveWorker(window)
-        self.worker.completed.connect(self._save_finished)
+        self.saves = KifuSaveManager(window)
+        self.worker = self.saves.worker
+        self.saves.manual_completed.connect(self._save_finished)
         self.dialog: str | None = None
         self.saving: Ki2SavePlan | None = None
         self._exit_mode: str | None = None
         self._deferred_save: tuple[Ki2SaveResult | None, Exception | None] | None = None
+        self.exit_failed_plan: Ki2SavePlan | None = None
 
     @contextmanager
     def _using_dialog(self, kind: str):
@@ -169,9 +171,9 @@ class KifuFileActions:
             self.window._show_replay_notice(reason)
 
     def _select_save(self, source: ReplaySource | None, *, expected: tuple | None = None,
-                     basic_only: bool = False) -> bool:
+                     basic_only: bool = False, exit_retry: bool = False) -> bool:
         w = self.window
-        if self.save_unavailable(frozen=expected is None) is not None:
+        if not exit_retry and self.save_unavailable(frozen=expected is None) is not None:
             return False
         if source is None:
             name = suggested_filename(*w.controller.save_name_parts())
@@ -185,7 +187,7 @@ class KifuFileActions:
         with self._using_dialog("save"):
             while True:
                 choice = self.dialogs.choose_save(name, basic_only=basic_only)
-                if choice is None or w._closing_window:
+                if choice is None or (w._closing_window and not exit_retry):
                     return False
                 if expected is not None and expected != w.save_identity():
                     w._show_replay_notice("保存対象が変わりました。棋譜を選び直してください。")
@@ -209,12 +211,12 @@ class KifuFileActions:
                     return False
             assert source is not None
             try:
-                return self._start_save(source, destination, choice.format)
+                return self._start_save(source, destination, choice.format, exit_retry=exit_retry)
             except (Ki2SaveError, OSError, RuntimeError) as exc:
                 self._error("保存先を確認できません", exc, destination)
                 return False
 
-    def _start_save(self, source: ReplaySource, destination: Path, mode: Ki2OutputFormat) -> bool:
+    def _start_save(self, source: ReplaySource, destination: Path, mode: Ki2OutputFormat, *, exit_retry: bool = False) -> bool:
         origin = source.file_source if isinstance(source, Ki2LoadResult) else None
         target = inspect_target(destination)
         same_source = origin is not None and is_same_source(origin, destination)
@@ -243,8 +245,10 @@ class KifuFileActions:
             subject = "読み込んだ元の棋譜を置き換えます。" if same_source else "既存のファイルを上書きします。"
             if not self.dialogs.confirm("上書きの確認", f"{subject}\n\n{summary}", "上書きする"):
                 return False
-        if self.window._closing_window or not self.worker.submit(plan, approval):
+        if (self.window._closing_window and not exit_retry) or not self.saves.submit_manual(plan, approval, retry=exit_retry):
             return False
+        if exit_retry:
+            self.exit_failed_plan = None
         self.saving = plan
         self.window._show_replay_notice(f"棋譜を保存しています（取得時 {source.record.plies}手）。",
                                         preparing=True, cancel_action=self._cancel_save)
@@ -258,9 +262,9 @@ class KifuFileActions:
         return f"{players}\n取得時 {record.plies}手・{result}\n{_FORMATS[plan.format]}\n{plan.destination}"
 
     def _cancel_save(self) -> None:
-        self.worker.cancel()
         self.window._show_replay_notice("保存の取り消しを待っています。", preparing=True,
                                         cancel_action=self._cancel_save)
+        self.saves.cancel_manual()
 
     def _error(self, title: str, error: Exception, path: Path | None = None) -> None:
         detail = diagnostic_detail(error, path)
@@ -298,9 +302,13 @@ class KifuFileActions:
         elif error is not None:
             if waiting:
                 self._exit_mode = None
+            if (w._closing_window or self._exit_mode == "wait_committed") and not (
+                isinstance(error, Ki2SaveError) and error.kind is Ki2SaveErrorKind.CANCELLED
+            ):
+                self.exit_failed_plan = plan
             if isinstance(error, Ki2SaveError) and error.kind is Ki2SaveErrorKind.CANCELLED:
                 w._show_replay_notice("棋譜の保存を取り消しました。")
-            elif isinstance(error, Ki2SaveError) and error.diagnostic.basic_available:
+            elif isinstance(error, Ki2SaveError) and error.diagnostic.basic_available and not w._closing_window:
                 self._offer_basic(plan.source, f"{error}\n基本KI2で保存先を選び直せます。",
                                   diagnostic_detail(error, plan.destination))
             else:
@@ -312,19 +320,33 @@ class KifuFileActions:
             return True
         if self._exit_mode == "wait" or self.dialog is not None:
             return False
-        if self.saving is None:
-            return True
-        with self._using_dialog("exit"):
-            choice = self.dialogs.choose_exit()
-        if choice != "back":
-            self._exit_mode = choice
-        if choice == "cancel":
-            self.worker.cancel()
+        while True:
+            before = self.window.autosave_exit_state()
+            if self.saving is None and not before:
+                return True
+            with self._using_dialog("exit"):
+                if before:
+                    choice = self.dialogs.choose_exit(self.window.autosave_exit_message())
+                else:
+                    choice = self.dialogs.choose_exit()
+            after = self.window.autosave_exit_state()
+            if choice != "cancel" or after == before or not after:
+                break
+        if choice == "wait":
+            # Preserve the handoff for a manual-only wait. When an autosave is
+            # present (or closing would create one), commit the close first.
+            self._exit_mode = "wait" if not after and self.saving is not None else "wait_committed"
+        elif choice == "cancel":
+            self._exit_mode = "cancel"
         if self._deferred_save is not None:
             completion, self._deferred_save = self._deferred_save, None
             self._save_finished(*completion)
-        elif choice == "wait":
-            self.window._show_replay_notice("棋譜の保存完了を待って終了します。", preparing=True,
-                                            button_text="")
+        elif self._exit_mode == "wait":
+            self.window._show_replay_notice("棋譜の保存完了を待って終了します。", preparing=True, button_text="")
         self.window._update_match_actions()
-        return choice == "cancel"
+        return self._exit_mode in ("cancel", "wait_committed")
+
+    def retry_exit_save(self) -> bool:
+        if self.exit_failed_plan is None or self.dialog is not None or self.saving is not None:
+            return False
+        return self._select_save(self.exit_failed_plan.source, exit_retry=True)

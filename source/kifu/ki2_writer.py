@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 import os
@@ -446,3 +446,38 @@ def save_ki2(
     cleanup_warning = _publish(plan, data, cancelled)
     warnings = plan.source.warnings if isinstance(plan.source, Ki2LoadResult) else ()
     return Ki2SaveResult(plan.destination, len(data), plan.omissions, warnings, cleanup_warning)
+
+
+def save_ki2_unique(
+    source: CapturedGameRecord, destinations: Iterable[Path], mode: Ki2OutputFormat, *,
+    approved_omissions: tuple[str, ...], cancelled: Callable[[], bool] | None = None,
+) -> Ki2SaveResult:
+    """Publish a committed capture to the first available new name."""
+    if not isinstance(source, CapturedGameRecord):
+        raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "自動保存には確定した対局の棋譜が必要です。")
+    data = None
+    collision = None
+    for destination in destinations:
+        plan = Ki2SavePlan(source, destination, mode)
+        approval = None
+        if plan.omissions and set(plan.omissions).issubset(approved_omissions):
+            approval = plan.approve_omissions()
+        _check_plan(plan, approval)
+        _check_cancel(plan, cancelled)
+        if data is None:
+            data = render_ki2(plan, approval=approval, cancelled=cancelled)
+        try:
+            cleanup_warning = _publish(plan, data, cancelled)
+        except Ki2SaveError as exc:
+            if exc.kind is not Ki2SaveErrorKind.FILE_EXISTS:
+                raise
+            if getattr(exc, "__notes__", ()):
+                # Report a failed cleanup instead of accumulating temporary files.
+                raise
+            collision = exc.diagnostic
+        else:
+            return Ki2SaveResult(plan.destination, len(data), plan.omissions, cleanup_warning=cleanup_warning)
+    if collision is not None:
+        raise Ki2SaveError(Ki2SaveErrorKind.FILE_EXISTS, "publish", "空いている自動保存用のファイル名がありません。",
+                           destination=collision.destination)
+    raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "自動保存の出力先が指定されていません。")

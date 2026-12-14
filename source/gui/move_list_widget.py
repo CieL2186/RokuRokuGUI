@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtGui import QColor, QResizeEvent
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
 
 class MoveListWidget(QListWidget):
     """棋譜や指し手の一覧を表示するウィジェット。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, follow_selection_on_resize: bool = False) -> None:
         super().__init__(parent)
 
+        self._follow_selection_on_resize = follow_selection_on_resize
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
 
@@ -42,6 +44,21 @@ class MoveListWidget(QListWidget):
         item = self.item(last_row)
         if item is not None:
             self.scrollToItem(item)
+
+    def set_replay_moves(self, labels: tuple[str, ...]) -> None:
+        with QSignalBlocker(self):
+            self.clear()
+            self.addItems(["0. 初期局面", *(f"{ply}. {label}" for ply, label in enumerate(labels, 1))])
+
+    def select_replay_ply(self, ply: int) -> None:
+        with QSignalBlocker(self):
+            self.setCurrentRow(ply)
+            self.scrollToItem(self.item(ply))
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self._follow_selection_on_resize and self.currentItem() is not None:
+            self.scrollToItem(self.currentItem())
 
     def _add_move_item(self, move_number: int, side: str, move: str) -> None:
         """一覧に表示する1件分のアイテムを追加する。"""

@@ -5,6 +5,8 @@ from types import MappingProxyType
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.match_controller import MatchResult
 from source.core.move import Move
+from source.kifu.ki2_diagnostics import Ki2SaveDiagnostic
+from source.kifu.live_record import CapturedGameRecord
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,8 @@ class FinishedMatch:
     moves: tuple[Move, ...]
     result: MatchResult
     clock_remaining: tuple[int, int] | None
+    captured_record: CapturedGameRecord | None = None
+    capture_error: Ki2SaveDiagnostic | None = None
 
     @property
     def plies(self) -> int:

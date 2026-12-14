@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from concurrent.futures import Future
+from dataclasses import replace
+from pathlib import Path
+from stat import S_ISDIR
+from threading import Thread
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -23,6 +29,9 @@ from PySide6.QtWidgets import (
 )
 
 from source.controller.end_settings import Adjudication, EndSettings
+from source.gui.kifu_dialogs import KifuDialogs
+from source.kifu.autosave import AutosaveSettings, BASIC_APPROVAL_VERSION
+from source.kifu.ki2_writer import Ki2OutputFormat
 from source.engine.search_limits import (
     DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES,
     FIXED_WORK_MODES,
@@ -46,6 +55,14 @@ class MatchSettingDialog(QDialog):
         self.setWindowTitle("対局")
         self.resize(1100, 620)
 
+        self._autosave_defaults = AutosaveSettings()
+        self._match_autosave = self._autosave_defaults
+        self.autosave_to_remember: AutosaveSettings | None = None
+        self._directory_check: Future | None = None
+        self._directory_choice: AutosaveSettings | None = None
+        self._directory_timer = QTimer(self)
+        self._directory_timer.setInterval(20)
+        self._directory_timer.timeout.connect(self._directory_checked)
         self._setup_ui()
         self._connect_signals()
         self._refresh_enabled_state()
@@ -91,6 +108,7 @@ class MatchSettingDialog(QDialog):
         )
 
         start_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
+        self._start_button = start_button
         cancel_button = button_box.button(QDialogButtonBox.StandardButton.Cancel)
 
         if start_button is not None:
@@ -582,7 +600,11 @@ class MatchSettingDialog(QDialog):
 
         self.kifu_format_label = QLabel("棋譜形式")
         self.kifu_format_combo = QComboBox()
-        self.kifu_format_combo.addItems(["KIF", "USI"])
+        self.kifu_format_combo.addItem("追加情報付きKI2", Ki2OutputFormat.ENRICHED.value)
+        self.kifu_format_combo.addItem("基本KI2", Ki2OutputFormat.BASIC.value)
+        self.save_interrupted_check = QCheckBox("中断した対局も保存")
+        self.autosave_hint = QLabel("基本KI2では時計・探索条件・終局理由などの追加情報を省略します。")
+        self.autosave_hint.setWordWrap(True)
 
         layout.addWidget(self.auto_save_check, 0, 0, 1, 3)
         layout.addWidget(self.save_dir_label, 1, 0)
@@ -591,6 +613,8 @@ class MatchSettingDialog(QDialog):
 
         layout.addWidget(self.kifu_format_label, 3, 0)
         layout.addWidget(self.kifu_format_combo, 3, 1)
+        layout.addWidget(self.save_interrupted_check, 4, 0, 1, 3)
+        layout.addWidget(self.autosave_hint, 5, 0, 1, 3)
 
         return group
 
@@ -626,6 +650,7 @@ class MatchSettingDialog(QDialog):
 
         self.position_file_button.clicked.connect(self._select_position_file)
         self.save_dir_button.clicked.connect(self._select_save_dir)
+        self.kifu_format_combo.currentIndexChanged.connect(self._refresh_enabled_state)
         self.time_common_check.toggled.connect(self._refresh_enabled_state)
         self.byoyomi_common_check.toggled.connect(self._refresh_enabled_state)
         self.increment_common_check.toggled.connect(self._refresh_enabled_state)
@@ -638,6 +663,10 @@ class MatchSettingDialog(QDialog):
 
     def _refresh_enabled_state(self) -> None:
         self._refresh_search_state()
+        autosave = self.auto_save_check.isChecked()
+        for widget in (self.save_dir_edit, self.save_dir_button, self.kifu_format_combo, self.save_interrupted_check):
+            widget.setEnabled(autosave)
+        self.autosave_hint.setVisible(autosave and self.kifu_format_combo.currentData() == Ki2OutputFormat.BASIC.value)
         byoyomi = self.byoyomi_radio.isChecked()
         increment = self.increment_radio.isChecked()
         main_time = self.time_main_radio.isChecked() or increment
@@ -771,6 +800,8 @@ class MatchSettingDialog(QDialog):
         return {f"{side}_search_settings": settings_by_row[key] for side, key in active_rows.items()}
 
     def accept(self) -> None:
+        if self._directory_check is not None and not self._directory_check.done():
+            return
         try:
             self._get_end_settings()
         except ValueError as exc:
@@ -783,6 +814,97 @@ class MatchSettingDialog(QDialog):
             self.search_error_label.setText(str(exc))
             self._settings_scroll_area.ensureWidgetVisible(self.search_error_label)
             return
+        mode = Ki2OutputFormat(self.kifu_format_combo.currentData())
+        raw = self.save_dir_edit.text().strip()
+        choice = AutosaveSettings(
+            self.auto_save_check.isChecked(), Path(raw) if raw else None, mode,
+            self.save_interrupted_check.isChecked(), self._autosave_defaults.basic_approval_version,
+        )
+        if not choice.enabled:
+            self._accept_autosave(choice)
+        elif choice.directory is None or not choice.directory.is_absolute() or "\0" in raw:
+            self._invalid_autosave(choice, "自動保存先には既存または作成可能な絶対パスを指定してください。")
+        else:
+            self._check_directory(choice)
+
+    def load_autosave_settings(self, choice: AutosaveSettings) -> None:
+        self._autosave_defaults = choice
+        self._match_autosave = choice
+        self.autosave_to_remember = None
+        self.auto_save_check.setChecked(choice.enabled)
+        self.save_dir_edit.setText(str(choice.directory) if choice.directory else "")
+        self.kifu_format_combo.setCurrentIndex(self.kifu_format_combo.findData(choice.format.value))
+        self.save_interrupted_check.setChecked(choice.interrupted)
+
+    def reject(self) -> None:
+        self._directory_choice = None
+        super().reject()
+
+    def _check_directory(self, choice: AutosaveSettings, *, create: bool = False) -> None:
+        future = Future()
+        directory = choice.directory
+
+        def check() -> None:
+            try:
+                if create:
+                    directory.mkdir(parents=True, exist_ok=True)
+                if not S_ISDIR(directory.stat().st_mode):
+                    raise NotADirectoryError(str(directory))
+            except (OSError, ValueError) as exc:
+                future.set_result((exc, create))
+            else:
+                future.set_result((None, create))
+
+        self._directory_choice = choice
+        self._directory_check = future
+        self._settings_scroll_area.setEnabled(False)
+        self._start_button.setEnabled(False)
+        Thread(target=check, name="autosave-directory", daemon=True).start()
+        self._directory_timer.start()
+
+    def _directory_checked(self) -> None:
+        future = self._directory_check
+        if future is None or not future.done():
+            return
+        self._directory_timer.stop()
+        self._directory_check = None
+        choice, self._directory_choice = self._directory_choice, None
+        self._settings_scroll_area.setEnabled(True)
+        self._start_button.setEnabled(True)
+        if choice is None:
+            return
+        error, created = future.result()
+        if error is None:
+            self._accept_autosave(choice)
+        elif isinstance(error, FileNotFoundError) and not created and KifuDialogs(self).confirm(
+            "自動保存先の作成", f"次のディレクトリを作成しますか？\n{choice.directory}", "作成する",
+        ):
+            self._check_directory(choice, create=True)
+        else:
+            self._invalid_autosave(choice, f"自動保存先を使用できません。\n{error}")
+
+    def _invalid_autosave(self, choice: AutosaveSettings, reason: str) -> None:
+        if KifuDialogs(self).confirm("自動保存先を確認", reason, "今回だけ自動保存なしで開始"):
+            self._match_autosave = replace(choice, enabled=False)
+            self.autosave_to_remember = None
+            super().accept()
+        else:
+            self._settings_scroll_area.ensureWidgetVisible(self.save_dir_edit)
+            self.save_dir_edit.setFocus()
+
+    def _accept_autosave(self, choice: AutosaveSettings) -> None:
+        if choice.enabled and choice.format is Ki2OutputFormat.BASIC and not choice.approved_omissions:
+            if not KifuDialogs(self).confirm(
+                "基本KI2の情報省略",
+                "自動保存時に対局者の種類、エンジン情報、探索条件、時計設定・残高、終局条件、"
+                "対局状態の注釈、終局理由、裁定、持将棋の採点を省略します。\n"
+                "対局者名、開始局面、着手、勝敗は基本KI2に記録します。",
+                "省略を承認",
+            ):
+                return
+            choice = replace(choice, basic_approval_version=BASIC_APPROVAL_VERSION)
+        self._match_autosave = choice
+        self.autosave_to_remember = choice
         super().accept()
 
     def _select_engine_file(self, combo: QComboBox) -> None:
@@ -813,14 +935,11 @@ class MatchSettingDialog(QDialog):
             self.position_file_edit.setText(path)
 
     def _select_save_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(
-            self,
-            "棋譜保存場所を選択",
-            "",
-        )
+        current = self.save_dir_edit.text().strip()
+        path = KifuDialogs(self).choose_directory("棋譜保存場所を選択", Path(current) if current else None)
 
         if path:
-            self.save_dir_edit.setText(path)
+            self.save_dir_edit.setText(str(path))
 
     # =========================
     # settings
@@ -955,9 +1074,7 @@ class MatchSettingDialog(QDialog):
             "continuous_games": self.continuous_games_spin.value(),
             "swap_side_each_game": self.swap_side_each_game_check.isChecked(),
 
-            "auto_save_kifu": self.auto_save_check.isChecked(),
-            "kifu_save_dir": self.save_dir_edit.text().strip(),
-            "kifu_format": self.kifu_format_combo.currentText(),
+            "autosave": self._match_autosave,
         }
 
     def _start_position_mode(self) -> str:

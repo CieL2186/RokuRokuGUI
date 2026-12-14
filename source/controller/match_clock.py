@@ -28,6 +28,7 @@ class MatchClock:
 
         black_main_ms = (black_hour * 60 + black_min) * 60 * 1000
         white_main_ms = (white_hour * 60 + white_min) * 60 * 1000
+        self.initial_main_ms = (black_main_ms, white_main_ms)
 
         # =========================
         # 秒読み：先手・後手別

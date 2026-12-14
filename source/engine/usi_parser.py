@@ -8,6 +8,7 @@ from source.core.move import Move
 
 
 class ResponseKind(Enum):
+    ID = "id"
     USI_OK = "usiok"
     READY_OK = "readyok"
     BEST_MOVE = "bestmove"
@@ -19,6 +20,13 @@ class ResponseKind(Enum):
 class USIResponse:
     kind: ResponseKind
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class USIIdentity:
+    name: str | None = None
+    author: str | None = None
+    version: str | None = None
 
 
 class BestMoveKind(Enum):
@@ -45,6 +53,18 @@ class USIParser:
         except ValueError:
             kind = ResponseKind.OTHER
         return USIResponse(kind, text)
+
+    @staticmethod
+    def parse_identity(text: str) -> tuple[str, str] | None:
+        match = re.fullmatch(r"(name|author|version)(?:[ \t]+(.*))?", text)
+        if match is None:
+            return None
+        field, value = match[1], match[2] or ""
+        # Identifiers are display text. Discard malformed decoding and path-like
+        # values rather than recording the engine executable or its environment.
+        if re.search(r"[\x00-\x1f\x7f-\x9f\ufffd]|[A-Za-z]:[\\/]|\\\\|(?:^|\s)/\S", value):
+            return None
+        return field, value
 
     @staticmethod
     def parse_bestmove(text: str) -> BestMoveResponse:

@@ -3,6 +3,9 @@ from __future__ import annotations
 from enum import Enum
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
+from functools import wraps
+import logging
 
 from source.core.impasse import (
     ImpasseDecision,
@@ -16,6 +19,7 @@ from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_clock import MatchClock
 from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
+from source.kifu.live_record import BattleStart
 
 
 class GameState(Enum):
@@ -72,6 +76,19 @@ class HumanTurn:
     side: str
 
 
+def _committing_match_state(method):
+    @wraps(method)
+    def update(self, *args, **kwargs):
+        if not self._commit_depth:
+            self._revision += 1
+        self._commit_depth += 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._commit_depth -= 1
+    return update
+
+
 class MatchController:
     def __init__(
         self,
@@ -79,6 +96,7 @@ class MatchController:
         on_move_played: Callable[[str, Move], None] | None = None,
         on_status_changed: Callable[[str], None] | None = None,
         on_game_over: Callable[[str | None], None] | None = None,
+        on_end_committed: Callable[[GameState, MatchResult], None] | None = None,
     ) -> None:
         self.position = Position()
         self.state = GameState.READY
@@ -90,6 +108,7 @@ class MatchController:
         self.on_move_played = on_move_played
         self.on_status_changed = on_status_changed
         self.on_game_over = on_game_over
+        self._on_end_committed = on_end_committed
         self.match_clock: MatchClock | None = None
         self._match_id = 0
         self._turn_id = 0
@@ -99,6 +118,38 @@ class MatchController:
         self._clock_history: list[dict[str, int] | None] = []
         self.repetition_history = RepetitionHistory()
         self.end_settings = EndSettings()
+        self.battle_start: BattleStart | None = None
+        self.started_at: datetime | None = None
+        self._implicit_start = False
+        self._commit_depth = 0
+        self._revision = 0
+        self._undo_generation = 0
+
+    @property
+    def match_id(self) -> int:
+        return self._match_id
+
+    @property
+    def capture_busy(self) -> bool:
+        return self._commit_depth > 0
+
+    @property
+    def revision(self) -> int:
+        return self._revision
+
+    @property
+    def undo_generation(self) -> int:
+        return self._undo_generation
+
+    @property
+    def has_active_search(self) -> bool:
+        return self._active_search is not None
+
+    @property
+    def is_unstarted(self) -> bool:
+        return (self._implicit_start and self.started_at is None and self.result is None
+                and self.state is GameState.WAIT_HUMAN and self.position.phase == "配置"
+                and not self.position.move_history)
 
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None
@@ -108,9 +159,10 @@ class MatchController:
         self.black_player.set_match_controller(self)
         self.white_player.set_match_controller(self)
 
+    @_committing_match_state
     def new_game(
         self, position: Position | None = None, *, defer_start: bool = False,
-        end_settings: EndSettings = EndSettings(),
+        end_settings: EndSettings = EndSettings(), implicit_start: bool = False,
     ) -> None:
         self._match_id += 1
         self.result = None
@@ -119,17 +171,29 @@ class MatchController:
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
         self.position = position if position is not None else Position()
+        self.battle_start = None
+        if self.position.phase == "対局" and not self.position.move_history:
+            self.battle_start = BattleStart.capture(self.position)
+        self.started_at = None
+        self._implicit_start = implicit_start
         self._clock_history.clear()
         self.repetition_history = RepetitionHistory()
         self._seed_repetition_history()
         self.state = GameState.PREPARING if defer_start else GameState.READY
         self._notify_position()
         if not defer_start:
+            self._record_prepared_start()
             self._set_status("新規対局を開始しました。")
             self.start_current_turn()
 
+    def _record_prepared_start(self) -> None:
+        if self.started_at is None and not self._implicit_start:
+            self.started_at = datetime.now().replace(microsecond=0)
+
+    @_committing_match_state
     def complete_preparation(self) -> None:
         if self.state == GameState.PREPARING:
+            self._record_prepared_start()
             self.state = GameState.READY
             self.start_current_turn()
 
@@ -146,6 +210,7 @@ class MatchController:
     def current_player(self):
         return self.black_player if self.current_side() == "black" else self.white_player
 
+    @_committing_match_state
     def start_current_turn(self) -> None:
         if self.state != GameState.READY:
             return
@@ -248,11 +313,13 @@ class MatchController:
         self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.ENGINE_ERROR, request.side, message))
         return True
 
+    @_committing_match_state
     def _apply_move(self, move: Move) -> bool:
         if self.check_timeout():
             return False
 
         moving_side = self.current_side()
+        placement = self.position.phase == "配置"
 
         try:
             accepted = self.position.do_move(move)
@@ -282,6 +349,11 @@ class MatchController:
             return False
 
         self._clock_history.append(clock_snapshot)
+        if placement:
+            if self._implicit_start and self.started_at is None:
+                self.started_at = datetime.now().replace(microsecond=0)
+            if self.position.phase == "対局":
+                self.battle_start = BattleStart.capture(self.position)
         if self.position.phase == "対局":
             if self.repetition_history:
                 previous = self.repetition_history.mutual_entry_plies
@@ -317,6 +389,7 @@ class MatchController:
         return self.undo_moves(1) > 0
 
 
+    @_committing_match_state
     def undo_moves(self, count: int, *, defer_start: bool = False) -> int:
         if self.state == GameState.PREPARING:
             return 0
@@ -348,7 +421,11 @@ class MatchController:
             self._set_status("これ以上戻せません。")
             return 0
 
+        self._undo_generation += 1
+
         self.repetition_history.truncate(len(self.position.move_history))
+        if self.position.phase == "配置":
+            self.battle_start = None
         self._seed_repetition_history()
         self._active_search = None
         if self.match_clock is not None:
@@ -380,15 +457,22 @@ class MatchController:
         moves = " ".join(move.to_usi() for move in history)
         return f"position startpos moves {moves}"
 
+    @_committing_match_state
     def _end_game(self, result: MatchResult) -> None:
         if self.is_ended():
             return
 
+        previous_state = self.state
         self.result = result
         self._active_search = None
         self.state = GameState.ENDED
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
+        if self._on_end_committed is not None:
+            try:
+                self._on_end_committed(previous_state, result)
+            except Exception:
+                logging.getLogger(__name__).exception("終局時の棋譜受付に失敗しました。")
         self._set_status(self._result_message(result))
 
         if self.on_game_over is not None:

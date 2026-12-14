@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from copy import deepcopy
 from typing import TypeAlias
 
@@ -22,6 +22,7 @@ class Position:
     """局面データと基本操作を管理する。"""
 
     def __init__(self) -> None:
+        self._keep_undo = True
         self.board: dict[str, str | None] = self.create_empty_board()
         self.side_to_move: str = "black"
         self.phase: str = "配置"
@@ -49,6 +50,47 @@ class Position:
             for rank_char in "abcdef":
                 board[f"{file_num}{rank_char}"] = None
         return board
+
+    @classmethod
+    def from_battle_state(
+        cls,
+        board: Mapping[str, str | None],
+        hands: Mapping[str, Mapping[str, int]],
+        side_to_move: str,
+        *,
+        promotion_ranks: int = rules.PROMOTION_ZONE_RANKS,
+        keep_undo: bool = True,
+    ) -> Position:
+        """Restore a detached battle position with the complete 66 shogi inventory."""
+        # The scorer already checks the complete post-placement inventory and piece syntax.
+        from source.core.impasse import score_impasse
+
+        if type(keep_undo) is not bool:
+            raise ValueError("待った履歴を保持するかは真偽値で指定してください。")
+        if type(side_to_move) is not str or side_to_move not in ("black", "white"):
+            raise ValueError("手番が不正です。")
+        if type(promotion_ranks) is not int or promotion_ranks != rules.PROMOTION_ZONE_RANKS:
+            raise ValueError("未対応の成り段です。")
+
+        position = cls()
+        if not isinstance(board, Mapping) or board.keys() != position.board.keys():
+            raise ValueError("盤面は6×6の全座標が必要です。")
+        if (not isinstance(hands, Mapping) or hands.keys() != position.hands.keys()
+                or any(not isinstance(hand, Mapping) for hand in hands.values())):
+            raise ValueError("先手・後手の持ち駒が必要です。")
+
+        position.board = {square: board[square] for square in position.board}
+        position.hands = {side: dict(hands[side]) for side in position.hands}
+        position.side_to_move = side_to_move
+        position.phase = "対局"
+        position._keep_undo = keep_undo
+        score_impasse(position)
+        # Zero counts carry no pieces and need not be kept when applying moves.
+        position.hands = {
+            side: {piece: count for piece, count in hand.items() if count}
+            for side, hand in position.hands.items()
+        }
+        return position
 
     def new_game(self) -> None:
         """新規対局を配置フェーズから開始する。
@@ -182,7 +224,8 @@ class Position:
         if not self.is_legal_move(move):
             return False
 
-        self._push_undo_state()
+        if self._keep_undo:
+            self._push_undo_state()
 
         if self._is_drop_move(move):
             return self._do_drop_move(move)
@@ -190,6 +233,7 @@ class Position:
         return self._do_board_move(move)
 
     def undo_move(self) -> bool:
+        """Return False without changing a position with no undo snapshot."""
         if not self._undo_stack:
             return False
 

@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -371,6 +371,205 @@ class LiveBoardDisplayTest(unittest.TestCase):
         return (self.controller.position.repetition_key(), tuple(self.controller.position.move_history),
                 self.match.state, self.match._active_search, self.match.match_id, self.match.result,
                 clock.current_side, clock.turn_started_at, clock.snapshot_remaining())
+
+    def assert_selection(self, *, square=None, hand=None, targets=()):
+        player = self.match.current_player()
+        self.assertEqual(player._selected_square, square)
+        self.assertEqual(player._selected_hand_piece, hand)
+        self.assertEqual(player._selected_hand_side, player.side if hand else None)
+        self.assertEqual(self.board._selected_square, square)
+        self.assertEqual(self.board._highlight_squares, set(targets))
+        self.assertEqual(self.window.black_hand_stand.selected_piece, hand if player.side == "black" else None)
+        self.assertEqual(self.window.white_hand_stand.selected_piece, hand if player.side == "white" else None)
+
+    def test_switching_board_and_hand_selection_updates_frames_and_targets_for_either_side(self):
+        cases = (("black", "2c", "3e", "P", "L"), ("white", "2d", "3b", "p", "l"))
+        for side, pawn_square, lance_square, pawn, lance in cases:
+            with self.subTest(side=side):
+                other_side = "white" if side == "black" else "black"
+                self.checkpoint(artificial_document({pawn_square: pawn, lance_square: lance}, side=side,
+                                                   reserve=other_side, hand={"G": 1, "N": 1}), **CLOCK)
+                self.window.flip_board_action.setChecked(side == "white")
+                position = self.controller.position
+                before = self.stable_match_state()
+                gold_targets = position.get_legal_drop_squares("G")
+                knight_targets = position.get_legal_drop_squares("N")
+                self.assertGreater(len(gold_targets), len(knight_targets))
+
+                self.click_hand(side, "G")
+                self.assert_selection(hand="G", targets=gold_targets)
+                self.click_hand(side, "N")
+                self.assert_selection(hand="N", targets=knight_targets)
+                self.window.resize(920, 570)
+                self.window.flip_board_action.toggle()
+                self.assert_selection(hand="N", targets=knight_targets)
+                self.window.flip_board_action.toggle()
+                self.click_square(pawn_square)
+                self.assert_selection(square=pawn_square,
+                                      targets={move.to_square for move in position.get_legal_moves_from(pawn_square)})
+                self.click_square(lance_square)
+                self.assert_selection(square=lance_square,
+                                      targets={move.to_square for move in position.get_legal_moves_from(lance_square)})
+                self.click_square(lance_square)
+                self.assert_selection()
+                self.click_square(pawn_square)
+                self.click_hand(side, "G")
+                self.assert_selection(hand="G", targets=gold_targets)
+                self.click_hand(side, "G")
+                self.assert_selection()
+                self.assertEqual(self.stable_match_state(), before)
+
+    def test_hand_stand_cancel_only_clears_selected_hand_on_matching_side(self):
+        self.checkpoint(artificial_document({"2c": "P"}, hand={"G": 1}), **CLOCK)
+        own_stand = self.window.black_hand_stand
+        other_stand = self.window.white_hand_stand
+        before = self.stable_match_state()
+        self.click_square("2c")
+        for stand in (own_stand, other_stand):
+            for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                QTest.mouseClick(stand, button, pos=QPoint(1, 1))
+                self.assert_selection(square="2c", targets={"2b"})
+        self.click_hand("white", "P")
+        self.assert_selection(square="2c", targets={"2b"})
+
+        targets = self.controller.position.get_legal_drop_squares("G")
+        for cancel in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            self.click_hand("black", "G")
+            self.click_hand("white", "P")
+            QTest.mouseClick(other_stand, Qt.MouseButton.RightButton, pos=QPoint(1, 1))
+            self.assert_selection(hand="G", targets=targets)
+            QTest.mouseClick(own_stand, cancel, pos=QPoint(1, 1))
+            self.assert_selection()
+        self.assertEqual(self.stable_match_state(), before)
+
+    def test_illegal_attempts_keep_selection_and_legal_capture_and_drop_commit(self):
+        self.checkpoint(artificial_document({"2d": "P", "2c": "p"}, hand={"G": 1, "P": 1}), **CLOCK)
+        before = self.stable_match_state()
+        self.click_hand("black", "P")
+        pawn_targets = self.controller.position.get_legal_drop_squares("P")
+        self.click_square("2e")
+        self.assertIn("二歩", self.window.status_label.text())
+        self.assert_selection(hand="P", targets=pawn_targets)
+        self.click_square("2c")
+        self.assertIn("駒のあるマスには打てません", self.window.status_label.text())
+        self.assert_selection(hand="P", targets=pawn_targets)
+
+        self.click_square("2d")
+        self.click_square("5d")
+        self.assertIn("そのマスには移動できません", self.window.status_label.text())
+        self.assert_selection(square="2d", targets={"2c"})
+        self.assertEqual(self.stable_match_state(), before)
+        self.click_square("2c")
+        self.assertEqual(self.controller.capture_game_record().record.moves, (Move("2d", "2c"),))
+        self.assertEqual(self.controller.position.get_hand_count("black", "P"), 2)
+        self.assert_selection()
+
+        self.window.undo_button.click()
+        self.click_square("2d")
+        self.click_hand("black", "G")
+        self.click_square("5d")
+        self.assertEqual(self.controller.capture_game_record().record.moves, (Move(None, "5d", drop_piece="G"),))
+        self.assert_selection()
+
+    def test_placement_switches_or_cancels_big_pieces_until_set_and_undo_restores_both(self):
+        self.controller._request_new_game(CLOCK, None)
+        initial = self.stable_match_state()
+        targets = {file + "f" for file in "123456"}
+        self.click_hand("black", "R")
+        self.click_hand("black", "B")
+        self.assert_selection(hand="B", targets=targets)
+        self.click_square("6e")
+        self.assert_selection(hand="B", targets=targets)
+        self.click_hand("black", "B")
+        self.assert_selection()
+        self.assertEqual(self.stable_match_state(), initial)
+        self.click_hand("black", "B")
+        self.click_hand("black", "R")
+        self.click_square("6f")
+        self.assertEqual(self.controller.position.get_piece_at("6f"), "R")
+        self.assertEqual(self.controller.position.get_hand_count("black", "B"), 0)
+
+        self.click_hand("white", "K")
+        self.window.undo_button.click()
+        self.assertEqual(self.controller.position.phase, "配置")
+        self.assertIsNone(self.controller.position.get_piece_at("6f"))
+        self.assertEqual(self.controller.position.get_hand_count("black", "R"), 1)
+        self.assertEqual(self.controller.position.get_hand_count("black", "B"), 1)
+        self.assert_selection()
+
+    def test_promotion_pending_ignores_stand_input_then_can_cancel_or_commit(self):
+        self.checkpoint(artificial_document({"2c": "P", "3e": "L"}, hand={"G": 1}), **CLOCK)
+        self.click_square("2c")
+        self.click_square("2b")
+        player = self.match.current_player()
+        pending = player._pending_promotion_moves
+        self.assertTrue(self.window.promotion_widget.isVisible())
+        before = self.stable_match_state()
+        self.click_hand("black", "G")
+        self.click_hand("white", "P")
+        for stand in (self.window.black_hand_stand, self.window.white_hand_stand):
+            for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                QTest.mouseClick(stand, button, pos=QPoint(1, 1))
+        self.assertIs(player._pending_promotion_moves, pending)
+        self.assertTrue(self.window.promotion_widget.isVisible())
+        self.assert_selection(square="2c", targets={"2b"})
+        self.assertEqual(self.stable_match_state(), before)
+
+        self.click_square("3e")
+        self.assertIsNone(player._pending_promotion_moves)
+        self.assertFalse(self.window.promotion_widget.isVisible())
+        self.assert_selection(square="3e", targets={"3a", "3b", "3c", "3d"})
+        self.click_square("2c")
+        self.click_square("2b")
+        QTest.mouseClick(self.window.promote_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(self.controller.capture_game_record().record.moves, (Move("2c", "2b", True),))
+        self.assert_selection()
+
+    def test_selection_inputs_are_ignored_during_engine_preparation_and_search(self):
+        worker = partial(AIWorker, arguments=("-u", str(TEST_ENGINE), "hold"),
+                         timeouts=EngineTimeouts(stop_ms=200, quit_ms=250))
+        with patch("source.controller.game_controller.AIWorker", worker):
+            self.controller._request_new_game({**CLOCK, "black_player": "AI", "black_engine_path": sys.executable}, None)
+        for state in (GameState.PREPARING, GameState.WAIT_AI):
+            with self.subTest(state=state):
+                if state is GameState.WAIT_AI:
+                    self.wait_until(lambda: self.match.state is state)
+                self.assertIs(self.match.state, state)
+                before = self.stable_match_state()
+                self.click_hand("black", "K")
+                self.click_square("6f")
+                self.assertIsNone(self.window.black_hand_stand.selected_piece)
+                self.assertIsNone(self.board._selected_square)
+                self.assertFalse(self.board._highlight_squares)
+                self.assertEqual(self.stable_match_state(), before)
+        self.controller.interrupt_match()
+        self.wait_until(lambda: not self.controller._engines)
+
+    def test_selection_is_cleared_by_new_game_and_interruption_and_stays_clear_in_viewer(self):
+        text = artificial_document({"2c": "P"}, hand={"G": 1})
+        self.checkpoint(text, **CLOCK)
+        self.click_hand("black", "G")
+        self.checkpoint(text, **CLOCK)
+        self.assert_selection()
+        self.click_square("2c")
+        self.controller.interrupt_match()
+        self.assertIs(self.match.result.reason, EndReason.INTERRUPTED)
+        self.assert_selection()
+        before = self.stable_match_state()
+        self.click_square("2c")
+        self.click_hand("black", "G")
+        self.assert_selection()
+        self.assertEqual(self.stable_match_state(), before)
+
+        self.assertTrue(self.window.request_current_replay())
+        self.wait_until(lambda: self.window._replay is not None)
+        self.click_square("2c")
+        self.click_hand("black", "G")
+        self.assert_selection()
+        self.assertEqual(self.window._replay.ply, 0)
+        self.assertEqual(self.stable_match_state(), before)
+        self.window.replay_panel.return_button.click()
+        self.assert_selection()
 
     def test_human_placement_exclusion_turn_owner_and_undo_follow_committed_display(self):
         for index, (file, piece) in enumerate(zip("654321", "RKGSNL", strict=True)):

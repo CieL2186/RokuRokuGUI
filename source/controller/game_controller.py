@@ -806,6 +806,9 @@ class HumanPlayer:
         )
 
     def select_hand_piece(self, side_or_piece: str, piece: str | None = None) -> None:
+        if self._pending_promotion_moves is not None:
+            return
+
         if piece is None:
             side = self.position.get_side_to_move()
             piece = side_or_piece
@@ -818,6 +821,10 @@ class HumanPlayer:
 
         if self.position.get_hand_count(side, piece) <= 0:
             self.game_controller._set_status(f"{piece} は持っていません。")
+            return
+
+        if side == self._selected_hand_side and piece == self._selected_hand_piece:
+            self.cancel_hand_selection(side)
             return
 
         self._selected_square = None
@@ -838,11 +845,17 @@ class HumanPlayer:
             self._handle_square_clicked_during_promotion(square)
             return
 
+        phase = self.position.get_phase()
         if self._selected_hand_piece is not None:
+            if phase == "対局":
+                piece = self.position.get_piece_at(square)
+                if piece is not None and self._is_own_piece(piece, self.position.get_side_to_move()):
+                    self._select_board_square(square)
+                    return
             self._handle_drop_click(square)
             return
 
-        if self.position.get_phase() == "配置":
+        if phase == "配置":
             self.game_controller._set_status("まず持ち駒を選んでください。")
             return
 
@@ -1001,9 +1014,10 @@ class HumanPlayer:
         piece_side = "black" if body.isupper() else "white"
         return piece_side == side
     def cancel_hand_selection(self, side: str | None = None) -> None:
-        if side is not None and self._selected_hand_side is not None:
-            if side != self._selected_hand_side:
-                return
+        if self._pending_promotion_moves is not None or self._selected_hand_piece is None:
+            return
+        if side is not None and side != self._selected_hand_side:
+            return
 
         self._selected_hand_side = None
         self._selected_hand_piece = None

@@ -366,7 +366,7 @@ class MainWindow(QMainWindow):
         self.controller.resume_autosave_rematch()
         self._update_match_actions()
         if self._closing_window and self.exit_save_review and not (
-            self.file_actions.saves.busy or self._exit_has_unsaved()
+            self.file_actions.dialog is not None or self.file_actions.saves.busy or self._exit_has_unsaved()
         ):
             self.exit_save_review = False
             self._close_retry.start(0)
@@ -456,8 +456,9 @@ class MainWindow(QMainWindow):
     def _show_replay_notice(
         self, text: str, *, preparing: bool = False, button_text: str | None = None,
         cancel_action: Callable[[], object] | None = None, detail_action: Callable[[], object] | None = None,
+        during_close: bool = False,
     ) -> None:
-        if self._closing_window:
+        if self._closing_window and not during_close:
             return
         self.replay_notice_label.setText(text)
         if button_text is None:
@@ -668,7 +669,7 @@ class MainWindow(QMainWindow):
             self.clock_label.setText(self.controller.get_clock_display_text())
             saves.seal(discard=self._close_discard)
             self._update_match_actions()
-        elif self.exit_save_review and self._exit_has_unsaved():
+        elif self.exit_save_review and not self._close_discard and self._exit_has_unsaved():
             if self.file_actions.dialog is not None:
                 event.ignore()
                 return
@@ -677,11 +678,12 @@ class MainWindow(QMainWindow):
                     "未保存の棋譜", "未保存の棋譜を残して終了しますか？ 公開済みファイルは維持されます。",
                     "未保存を承認して終了",
                 )
-            if not discard:
+            if discard:
+                self._close_discard = True
+                saves.seal(discard=True)
+            elif self._exit_has_unsaved():
                 event.ignore()
                 return
-            self._close_discard = True
-            saves.seal(discard=True)
 
         if self.controller.drain_ai_turns() or self._replay_preparation.busy or saves.busy:
             event.ignore()

@@ -1,19 +1,22 @@
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, enumerate as threads
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from source.controller.end_settings import Adjudication
 from source.controller.match_clock import ClockResult
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult
 from source.core.move import Move
+from source.engine.ai_worker import AIWorker, EngineTimeouts
 from source.gui.autosave_preferences import load_autosave_preferences
 from source.gui.kifu_dialogs import SaveChoice
 from source.gui.kifu_save_worker import autosave_destinations, save_autosave
@@ -24,6 +27,7 @@ from source.kifu.ki2_diagnostics import Ki2SaveError, Ki2SaveErrorKind as Error
 from source.kifu.ki2_reader import load_ki2, parse_ki2
 from source.kifu.ki2_writer import Ki2OutputFormat as Format
 from source.kifu.model import ClockSampleKind, RecordState
+from test_engine_communication import FIXTURE, PYTHON
 from test_impasse import contested_position
 from test_ki2_reader import artificial_document, cycle_document, standard_document
 
@@ -522,6 +526,200 @@ class AutosaveTest(unittest.TestCase):
         self.wait(lambda: not self.window.isVisible())
         self.compare()
         self.assertEqual(self.saves.succeeded, 1)
+
+    def _exit_with_failed_manual_save(self, **settings):
+        self.start(**settings)
+        self.wait(lambda: self.match.state is GameState.WAIT_HUMAN)
+        self.assertTrue(self.game.submit_human_move(Move("6e", "6d")))
+        path = self.root / "missing-manual" / "first.ki2"
+        entered, release = self.hold_saves(manual=True)
+        self.wait(self.window.save_kifu_action.isEnabled)
+        with patch.object(self.actions.dialogs, "choose_save", return_value=SaveChoice(str(path), Format.ENRICHED)):
+            self.window.save_kifu_action.trigger()
+        self.wait(entered.is_set)
+        self.confirm_exit("wait").assert_called_once()
+        release.set()
+        self.wait(lambda: self.window.exit_save_review)
+        self.assertFalse(path.exists())
+        self.assertIs(self.match.result.reason, EndReason.INTERRUPTED)
+        self.assertEqual(self.actions.exit_failed_plan.destination, path)
+        return self.actions.exit_failed_plan
+
+    def _retry_manual_from_details(self, path):
+        button = self.window._autosave_details.manual_retry
+        self.assertTrue(button.isVisible() and button.isEnabled())
+        choice = SaveChoice(str(path), Format.ENRICHED) if path is not None else None
+        with patch.object(self.actions.dialogs, "choose_save", return_value=choice) as chooser:
+            button.click()
+        chooser.assert_called_once()
+
+    def _assert_exit_review_open(self):
+        self.wait(lambda: not self.saves.busy and self.actions.saving is None)
+        QTest.qWait(80)  # Let any scheduled close event run.
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(self.window.exit_save_review)
+        self.assertTrue(self.window._autosave_details.isVisible())
+        self.assertIs(self.match.result.reason, EndReason.INTERRUPTED)
+        self.assertIsNone(self.match.match_clock.turn_started_at)
+
+    def _assert_exit_clean(self):
+        self.wait(lambda: not self.window.isVisible())
+        self.wait(lambda: not any(t.name.startswith(("ki2-save", "ki2-replay")) for t in threads()))
+        self.assertFalse(self.game._engines)
+        self.assertFalse(self.saves.busy or self.actions.worker.busy or self.window._replay_preparation.busy)
+        self.assertFalse(list(self.root.rglob("*.tmp")))
+
+    def test_exit_manual_retry_cancel_before_publish_then_retry_success(self):
+        worker = partial(AIWorker, arguments=("-u", str(FIXTURE), "hold"),
+                         timeouts=EngineTimeouts(stop_ms=100, quit_ms=100))
+        with patch("source.controller.game_controller.AIWorker", worker):
+            original = self._exit_with_failed_manual_save(white_player="AI", white_engine_path=PYTHON)
+        self.assertEqual(self.saves.succeeded, 1)
+        auto_path = self.products[0][1].destination
+        auto_bytes = auto_path.read_bytes()
+        path = self.root / "cancelled.ki2"
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+        check_target = writer.check_overwrite_target
+
+        def hold_before_publish(plan):
+            if plan.destination == path and any(self.root.glob(".roku-ki2-*.tmp")):
+                entered.set()
+                self.assertTrue(release.wait(6))
+            check_target(plan)
+
+        with patch.object(writer, "check_overwrite_target", hold_before_publish):
+            self._retry_manual_from_details(path)
+            self.wait(entered.is_set)
+            self.window.replay_notice_button.click()
+            release.set()
+            self._assert_exit_review_open()
+        self.assertIs(self.actions.exit_failed_plan, original)
+        self.assertFalse(path.exists())
+        self.assertFalse(list(self.root.rglob("*.tmp")))
+        self.assertEqual(auto_path.read_bytes(), auto_bytes)
+        self.assertIn("取り消しました", self.window.replay_notice_label.text())
+
+        saved = self.root / "saved.ki2"
+        with patch.object(self.actions.dialogs, "confirm", return_value=False) as confirm:
+            self._retry_manual_from_details(saved)
+            self._assert_exit_clean()
+        confirm.assert_not_called()
+        self.assertIsNone(self.actions.exit_failed_plan)
+        self.assertEqual(load_ki2(saved).record, original.source.record)
+        self.assertEqual(auto_path.read_bytes(), auto_bytes)
+        self.compare()
+
+    def test_exit_manual_retry_failure_updates_plan_and_keeps_original_record(self):
+        original = self._exit_with_failed_manual_save()
+        path = self.root / "missing-retry" / "retry.ki2"
+        self._retry_manual_from_details(path)
+        self._assert_exit_review_open()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.actions.exit_failed_plan.destination, path)
+        self.assertIs(self.actions.exit_failed_plan.source, original.source)
+        self.assertTrue(self.window._autosave_details.manual_retry.isEnabled())
+
+    def test_exit_manual_retry_destination_cancel_and_explicit_discard(self):
+        original = self._exit_with_failed_manual_save()
+        self._retry_manual_from_details(None)
+        self._assert_exit_review_open()
+        self.assertIs(self.actions.exit_failed_plan, original)
+        with patch.object(self.actions.dialogs, "confirm", return_value=False) as confirm:
+            self.window._autosave_details.leave.click()
+            self._assert_exit_review_open()
+        confirm.assert_called_once()
+        self.assertEqual(confirm.call_args.args[2], "未保存を承認して終了")
+        self.assertIs(self.actions.exit_failed_plan, original)
+        self.assertTrue(self.window._autosave_details.manual_retry.isEnabled())
+
+        with patch.object(self.actions.dialogs, "confirm", return_value=True) as confirm:
+            self.window._autosave_details.leave.click()
+            self._assert_exit_clean()
+        confirm.assert_called_once()
+        self.assertEqual(list(self.root.rglob("*.ki2")), [self.products[0][1].destination])
+        self.compare()
+
+    def test_exit_manual_retry_cancel_after_publish_stays_successful(self):
+        original = self._exit_with_failed_manual_save()
+        path = self.root / "published.ki2"
+        published, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def hold_after_publish(plan, *, approval, cancelled):
+            result = writer.save_ki2(plan, approval=approval, cancelled=cancelled)
+            published.set()
+            self.assertTrue(release.wait(6))
+            self.assertTrue(cancelled())
+            return result
+
+        with patch("source.gui.kifu_save_worker.save_ki2", hold_after_publish):
+            self._retry_manual_from_details(path)
+            self.wait(published.is_set)
+            self.assertIs(self.actions.exit_failed_plan, original)
+            self.assertFalse(self.window._autosave_details.manual_retry.isEnabled())
+            self.window.replay_notice_button.click()
+            release.set()
+            self._assert_exit_clean()
+        self.assertIsNone(self.actions.exit_failed_plan)
+        self.assertEqual(load_ki2(path).record, original.source.record)
+        self.compare()
+
+    def test_exit_manual_retry_discard_confirms_once_while_worker_stops(self):
+        self._exit_with_failed_manual_save()
+        path = self.root / "discarded.ki2"
+        entered, release = self.hold_saves(manual=True)
+        self._retry_manual_from_details(path)
+        self.wait(entered.is_set)
+        with patch.object(self.actions.dialogs, "confirm", return_value=True) as confirm:
+            self.window._autosave_details.leave.click()
+            QTest.qWait(120)  # The close timer may poll while cancellation is pending.
+            self.assertTrue(self.window.isVisible())
+            release.set()
+            self._assert_exit_clean()
+        confirm.assert_called_once()
+        self.assertFalse(path.exists())
+        self.compare()
+
+    def test_exit_manual_retry_success_during_discard_prompt_continues_wait(self):
+        original = self._exit_with_failed_manual_save()
+        path = self.root / "saved-during-confirmation.ki2"
+        entered, release = self.hold_saves(manual=True)
+        self._retry_manual_from_details(path)
+        self.wait(entered.is_set)
+
+        def decline_after_save(*args):
+            release.set()
+            self.wait(lambda: not self.saves.busy and self.actions.saving is None)
+            self.assertTrue(self.window.isVisible())
+            return False
+
+        with patch.object(self.actions.dialogs, "confirm", side_effect=decline_after_save) as confirm:
+            self.window._autosave_details.leave.click()
+            self._assert_exit_clean()
+        confirm.assert_called_once()
+        self.assertIsNone(self.actions.exit_failed_plan)
+        self.assertEqual(load_ki2(path).record, original.source.record)
+        self.compare()
+
+    def test_exit_manual_retry_success_waits_for_other_unsaved_request(self):
+        original = self._exit_with_failed_manual_save(autosave=replace(self.options, directory=self.root / "missing-auto"))
+        self.assertEqual(self.saves.unsaved, 1)
+        path = self.root / "manual.ki2"
+        self._retry_manual_from_details(path)
+        self._assert_exit_review_open()
+        self.assertIsNone(self.actions.exit_failed_plan)
+        details = self.window._autosave_details
+        self.assertFalse(details.manual_retry.isVisible())
+        self.assertEqual(self.saves.unsaved, 1)
+        self.assertEqual(load_ki2(path).record, original.source.record)
+
+        with patch("source.gui.autosave_status.KifuDialogs.choose_directory", return_value=self.root):
+            details.retry_button.click()
+        self._assert_exit_clean()
+        self.assertEqual(self.saves.unsaved, 0)
+        self.assertEqual(self.saves.succeeded, 1)
+        self.compare()
 
     def test_exit_cancel_reports_waiting_and_keeps_published_file(self):
         self.start()

@@ -247,11 +247,9 @@ class KifuFileActions:
                 return False
         if (self.window._closing_window and not exit_retry) or not self.saves.submit_manual(plan, approval, retry=exit_retry):
             return False
-        if exit_retry:
-            self.exit_failed_plan = None
         self.saving = plan
         self.window._show_replay_notice(f"棋譜を保存しています（取得時 {source.record.plies}手）。",
-                                        preparing=True, cancel_action=self._cancel_save)
+                                        preparing=True, cancel_action=self._cancel_save, during_close=exit_retry)
         return True
 
     @staticmethod
@@ -263,13 +261,13 @@ class KifuFileActions:
 
     def _cancel_save(self) -> None:
         self.window._show_replay_notice("保存の取り消しを待っています。", preparing=True,
-                                        cancel_action=self._cancel_save)
+                                        cancel_action=self._cancel_save, during_close=True)
         self.saves.cancel_manual()
 
     def _error(self, title: str, error: Exception, path: Path | None = None) -> None:
         detail = diagnostic_detail(error, path)
         self.window._show_replay_notice(f"{title}\n{error_summary(error)}",
-                                        detail_action=lambda: self.dialogs.show_details(title, detail))
+                                        detail_action=lambda: self.dialogs.show_details(title, detail), during_close=True)
 
     def _offer_basic(self, source: ReplaySource, message: str, detail: str) -> None:
         self.window._show_replay_notice(message, button_text="基本KI2を選ぶ",
@@ -286,6 +284,9 @@ class KifuFileActions:
         w = self.window
         waiting = self._exit_mode == "wait"
         if result is not None:
+            # An exit retry uses the same frozen source as the failed plan.
+            if self.exit_failed_plan is not None and self.exit_failed_plan.source is plan.source:
+                self.exit_failed_plan = None
             self.dialogs.remember("save", result.destination)
             details = [self._describe_plan(plan)]
             if result.omissions:
@@ -295,19 +296,19 @@ class KifuFileActions:
                 details.append(result.cleanup_warning)
             w._show_replay_notice(f"保存しました（取得時 {plan.source.record.plies}手・{_FORMATS[plan.format]}）\n"
                                   f"{result.destination.name}",
-                                  detail_action=lambda: self.dialogs.show_details("保存結果", "\n".join(details)))
+                                  detail_action=lambda: self.dialogs.show_details("保存結果", "\n".join(details)),
+                                  during_close=True)
             if waiting:
                 self._exit_mode = "ready"
                 QTimer.singleShot(0, w, w.close)
         elif error is not None:
             if waiting:
                 self._exit_mode = None
-            if (w._closing_window or self._exit_mode == "wait_committed") and not (
-                isinstance(error, Ki2SaveError) and error.kind is Ki2SaveErrorKind.CANCELLED
-            ):
+            cancelled = isinstance(error, Ki2SaveError) and error.kind is Ki2SaveErrorKind.CANCELLED
+            if (w._closing_window or self._exit_mode == "wait_committed") and not cancelled:
                 self.exit_failed_plan = plan
-            if isinstance(error, Ki2SaveError) and error.kind is Ki2SaveErrorKind.CANCELLED:
-                w._show_replay_notice("棋譜の保存を取り消しました。")
+            if cancelled:
+                w._show_replay_notice("棋譜の保存を取り消しました。", during_close=True)
             elif isinstance(error, Ki2SaveError) and error.diagnostic.basic_available and not w._closing_window:
                 self._offer_basic(plan.source, f"{error}\n基本KI2で保存先を選び直せます。",
                                   diagnostic_detail(error, plan.destination))

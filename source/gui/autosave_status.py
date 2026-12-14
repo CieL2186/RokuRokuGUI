@@ -62,6 +62,7 @@ class AutosaveDetailsDialog(QDialog):
             self.failed_games.setCurrentIndex(index)
         self.retry_button.setEnabled(bool(saves.retryable) and saves.normal_count < AUTOSAVE_LIMIT)
         self.manual_retry.setVisible(window.file_actions.exit_failed_plan is not None)
+        self.manual_retry.setEnabled(window.file_actions.saving is None)
         self.leave.setVisible(window.exit_save_review)
 
     def _retry(self) -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtGui import QColor, QResizeEvent
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
 
@@ -65,14 +65,7 @@ class MoveListWidget(QListWidget):
         prefix = "▲" if side == "black" else "△"
         text = f"{move_number}. {prefix} {move}"
 
-        item = QListWidgetItem(text)
-
-        if side == "black":
-            item.setForeground(QColor("#222222"))
-        else:
-            item.setForeground(QColor("#c62828"))
-
-        self.addItem(item)
+        self.addItem(QListWidgetItem(text))
 
 
 if __name__ == "__main__":

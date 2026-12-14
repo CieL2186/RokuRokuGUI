@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from source.controller.end_settings import Adjudication, EndSettings
+from source.controller.match_controller import AI_MOVE_MIN_MS_VALUES
+from source.gui.ai_move_preferences import DEFAULT_AI_MOVE_MIN_MS
 from source.gui.kifu_dialogs import KifuDialogs
 from source.kifu.autosave import AutosaveSettings, BASIC_APPROVAL_VERSION
 from source.kifu.ki2_writer import Ki2OutputFormat
@@ -559,11 +561,28 @@ class MatchSettingDialog(QDialog):
 
         self.lose_on_time_check = QCheckBox("時間切れを負けにする")
 
+        self.ai_move_min_label = QLabel("AIの最短着手時間")
+        self.ai_move_min_combo = QComboBox()
+        for minimum in AI_MOVE_MIN_MS_VALUES:
+            label = "待機なし" if minimum == 0 else f"{minimum / 1000:g}秒"
+            self.ai_move_min_combo.addItem(label, minimum)
+        self.load_ai_move_min_ms(DEFAULT_AI_MOVE_MIN_MS)
+        self.ai_move_min_label.setBuddy(self.ai_move_min_combo)
+        tooltip = (
+            "AIの手番開始から着手が表示されるまでの最短時間です。\n"
+            "探索が早く終わった場合だけ待機します。探索条件は変わらず、待機分は対局時計を消費しません。\n"
+            "研究や高速対局では「待機なし」を選べます。"
+        )
+        self.ai_move_min_label.setToolTip(tooltip)
+        self.ai_move_min_combo.setToolTip(tooltip)
+
         layout.addWidget(self.max_moves_check, 0, 0)
         layout.addWidget(self.max_moves_spin, 0, 1)
         layout.addWidget(self.max_moves_label, 0, 2)
 
         layout.addWidget(self.lose_on_time_check, 1, 0, 1, 3)
+        layout.addWidget(self.ai_move_min_label, 2, 0, 1, 2)
+        layout.addWidget(self.ai_move_min_combo, 2, 2)
 
         return group
 
@@ -663,6 +682,9 @@ class MatchSettingDialog(QDialog):
 
     def _refresh_enabled_state(self) -> None:
         self._refresh_search_state()
+        has_ai = self.black_engine_radio.isChecked() or self.white_engine_radio.isChecked()
+        self.ai_move_min_combo.setEnabled(has_ai)
+        self.ai_move_min_label.setEnabled(has_ai)
         autosave = self.auto_save_check.isChecked()
         for widget in (self.save_dir_edit, self.save_dir_button, self.kifu_format_combo, self.save_interrupted_check):
             widget.setEnabled(autosave)
@@ -835,6 +857,9 @@ class MatchSettingDialog(QDialog):
         self.save_dir_edit.setText(str(choice.directory) if choice.directory else "")
         self.kifu_format_combo.setCurrentIndex(self.kifu_format_combo.findData(choice.format.value))
         self.save_interrupted_check.setChecked(choice.interrupted)
+
+    def load_ai_move_min_ms(self, minimum: int) -> None:
+        self.ai_move_min_combo.setCurrentIndex(self.ai_move_min_combo.findData(minimum))
 
     def reject(self) -> None:
         self._directory_choice = None
@@ -1027,6 +1052,7 @@ class MatchSettingDialog(QDialog):
         return {
             **self._get_search_settings(time_mode),
             **self._get_end_settings(),
+            "ai_move_min_ms": self.ai_move_min_combo.currentData(),
             "black_player": "AI" if self.black_engine_radio.isChecked() else "Human",
             "black_name": self.black_name_edit.text().strip(),
             "black_engine_path": self.black_engine_combo.currentText().strip(),

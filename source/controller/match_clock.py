@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -14,8 +15,9 @@ class ClockResult:
 
 
 class MatchClock:
-    def __init__(self, settings: dict[str, object]) -> None:
+    def __init__(self, settings: dict[str, object], *, now: Callable[[], float] | None = None) -> None:
         self.time_mode = str(settings.get("time_mode", "none"))
+        self._now = now
 
         # =========================
         # 持ち時間：先手・後手別
@@ -64,7 +66,9 @@ class MatchClock:
 
         self.current_side: Side | None = None
         self.turn_started_at: float | None = None
+        self._turn_now: Callable[[], float] | None = None
         self._timed_out_side: Side | None = None
+        self._frozen_elapsed_ms: int | None = None
 
     def _read_increment_ms(self, settings: dict[str, object], side: Side) -> int:
         ms_key = f"{side}_increment_ms"
@@ -96,16 +100,25 @@ class MatchClock:
         # 旧形式：秒単位
         return max(int(settings.get(sec_key, settings.get("byoyomi_sec", 0))) * 1000, 0)
 
-    def start_turn(self, side: Side) -> None:
+    def start_turn(self, side: Side, *, started_at: float | None = None,
+                   now: Callable[[], float] | None = None) -> None:
         self._timed_out_side = None
+        self._frozen_elapsed_ms = None
         self.current_side = side
-        self.turn_started_at = time.monotonic()
+        self._turn_now = now or self._now
+        self.turn_started_at = (self._turn_now or time.monotonic)() if started_at is None else started_at
 
-    def elapsed_ms(self) -> int:
+    def elapsed_ms(self, *, now: float | None = None) -> int:
+        if self._frozen_elapsed_ms is not None:
+            return self._frozen_elapsed_ms
         if self.turn_started_at is None:
             return 0
+        if now is None:
+            now = (self._turn_now or time.monotonic)()
+        return int((now - self.turn_started_at) * 1000)
 
-        return int((time.monotonic() - self.turn_started_at) * 1000)
+    def freeze_current_turn(self, elapsed_ms: int) -> None:
+        self._frozen_elapsed_ms = elapsed_ms
 
     def finish_turn(self, side: Side) -> ClockResult:
         if self.current_side != side:
@@ -191,11 +204,15 @@ class MatchClock:
             return budget
         return self.remaining_ms[side]
 
-    def is_current_turn_timeout(self) -> bool:
+    def is_current_turn_timeout(self, *, elapsed_ms: int | None = None) -> bool:
         if self.current_side is None:
             return False
-        return self._is_timeout(self.turn_budget_ms(self.current_side), self.elapsed_ms())
+        if elapsed_ms is None:
+            elapsed_ms = self.elapsed_ms()
+        return self._is_timeout(self.turn_budget_ms(self.current_side), elapsed_ms)
 
     def stop_current_turn(self) -> None:
         self.current_side = None
         self.turn_started_at = None
+        self._turn_now = None
+        self._frozen_elapsed_ms = None

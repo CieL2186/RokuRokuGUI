@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import wraps
 import logging
+from math import ceil
+import time
 
 from source.core.impasse import (
     ImpasseDecision,
@@ -27,7 +29,17 @@ class GameState(Enum):
     READY = "ready"
     WAIT_HUMAN = "wait_human"
     WAIT_AI = "wait_ai"
+    WAIT_AI_MOVE = "wait_ai_move"
     ENDED = "ended"
+
+
+AI_MOVE_MIN_MS_VALUES = (0, 500, 1000, 2000, 3000)
+
+
+def validate_ai_move_min_ms(value: object) -> int:
+    if type(value) is not int or value not in AI_MOVE_MIN_MS_VALUES:
+        raise ValueError("AI着手の最短時間は0、500、1000、2000、3000msのいずれかです。")
+    return value
 
 
 @dataclass(frozen=True)
@@ -35,6 +47,15 @@ class SearchRequest:
     match_id: int
     search_id: int
     side: str
+
+
+@dataclass(frozen=True)
+class PendingAiMove:
+    request: SearchRequest
+    move: Move
+    revision: int
+    phase: str
+    due_at: float
 
 
 class MatchOutcome(Enum):
@@ -97,6 +118,9 @@ class MatchController:
         on_status_changed: Callable[[str], None] | None = None,
         on_game_over: Callable[[str | None], None] | None = None,
         on_end_committed: Callable[[GameState, MatchResult], None] | None = None,
+        *,
+        now: Callable[[], float] | None = None,
+        schedule_ai_move: Callable[[int, Callable[[], None]], Callable[[], None]] | None = None,
     ) -> None:
         self.position = Position()
         self.state = GameState.READY
@@ -115,6 +139,12 @@ class MatchController:
         self.result: MatchResult | None = None
         self._search_id = 0
         self._active_search: SearchRequest | None = None
+        self._now = now or time.perf_counter
+        self._schedule_ai_move = schedule_ai_move
+        self._ai_move_min_ms = 0
+        self._ai_move_due_at: float | None = None
+        self._pending_ai_move: PendingAiMove | None = None
+        self._cancel_ai_move_timer: Callable[[], None] | None = None
         self._clock_history: list[dict[str, int] | None] = []
         self.repetition_history = RepetitionHistory()
         self.end_settings = EndSettings()
@@ -159,11 +189,24 @@ class MatchController:
         self.black_player.set_match_controller(self)
         self.white_player.set_match_controller(self)
 
-    @_committing_match_state
     def new_game(
         self, position: Position | None = None, *, defer_start: bool = False,
         end_settings: EndSettings = EndSettings(), implicit_start: bool = False,
+        ai_move_min_ms: object = 0,
     ) -> None:
+        minimum = validate_ai_move_min_ms(ai_move_min_ms)
+        if minimum and self._schedule_ai_move is None:
+            raise ValueError("AI着手の待機にはタイマーが必要です。")
+        self._new_game(position, defer_start=defer_start, end_settings=end_settings,
+                       implicit_start=implicit_start, ai_move_min_ms=minimum)
+
+    @_committing_match_state
+    def _new_game(
+        self, position: Position | None, *, defer_start: bool,
+        end_settings: EndSettings, implicit_start: bool, ai_move_min_ms: int,
+    ) -> None:
+        self._ai_move_min_ms = ai_move_min_ms
+        self._discard_pending_ai_move()
         self._match_id += 1
         self.result = None
         self.end_settings = end_settings
@@ -251,9 +294,15 @@ class MatchController:
             return
 
         side = self.position.get_side_to_move()
-
+        started_at = None
+        if not player.is_human and self._ai_move_min_ms:
+            started_at = self._now()
+            self._ai_move_due_at = started_at + self._ai_move_min_ms / 1000
         if self.match_clock is not None:
-            self.match_clock.start_turn(side)
+            if started_at is None:
+                self.match_clock.start_turn(side)
+            else:
+                self.match_clock.start_turn(side, started_at=started_at, now=self._now)
 
         self._turn_id += 1
         if player.is_human:
@@ -283,7 +332,80 @@ class MatchController:
         if not self.is_current_search(request):
             return False
 
-        return self._apply_move(move)
+        due_at = self._ai_move_due_at
+        if due_at is None:
+            return self._apply_move(move)
+
+        if self.check_timeout():
+            return False
+        try:
+            legal = self.position.is_legal_move(move)
+        except Exception as exc:
+            if not self.check_timeout():
+                self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
+                                           request.side, str(exc)))
+            return False
+
+        accepted_at = self._now()
+        clock = self.match_clock
+        elapsed = clock.elapsed_ms(now=accepted_at) if clock is not None else 0
+        if clock is not None and clock.is_current_turn_timeout(elapsed_ms=elapsed):
+            self._finish_timeout(request.side)
+            return False
+        if not legal:
+            self._lose(request.side, EndReason.ILLEGAL_MOVE)
+            return False
+        if clock is not None:
+            clock.freeze_current_turn(elapsed)
+        if accepted_at >= due_at:
+            return self._apply_move(move)
+
+        self._active_search = None
+        self.state = GameState.WAIT_AI_MOVE
+        pending = PendingAiMove(request, move, self._revision, self.position.phase, due_at)
+        self._pending_ai_move = pending
+        self._arm_ai_move_timer(pending, accepted_at)
+        self._set_status(f"{self._side_label(request.side)} AIの着手を反映するまで待機中です。")
+        return True
+
+    def _arm_ai_move_timer(self, pending: PendingAiMove, now: float) -> None:
+        assert self._schedule_ai_move is not None
+        delay_ms = ceil((pending.due_at - now) * 1000)
+        self._cancel_ai_move_timer = self._schedule_ai_move(
+            delay_ms, lambda: self._on_ai_move_due(pending.request),
+        )
+
+    def _on_ai_move_due(self, request: SearchRequest) -> None:
+        pending = self._pending_ai_move
+        if pending is None or pending.request != request:
+            return
+        if (self.state != GameState.WAIT_AI_MOVE or request.match_id != self._match_id
+                or request.side != self.current_side() or pending.revision != self._revision
+                or pending.phase != self.position.phase):
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
+                                       request.side, "着手待機中に対局局面が変化しました。"))
+            return
+
+        now = self._now()
+        self._stop_ai_move_timer()
+        if now < pending.due_at:
+            self._arm_ai_move_timer(pending, now)
+            return
+
+        # 履歴更新・表示の通知前に保留を消費し、再入や重複したタイマー通知を拒否する。
+        self._pending_ai_move = None
+        self._apply_move(pending.move)
+
+    def _stop_ai_move_timer(self) -> None:
+        cancel = self._cancel_ai_move_timer
+        self._cancel_ai_move_timer = None
+        if cancel is not None:
+            cancel()
+
+    def _discard_pending_ai_move(self) -> None:
+        self._ai_move_due_at = None
+        self._pending_ai_move = None
+        self._stop_ai_move_timer()
 
     def human_turn(self) -> HumanTurn | None:
         if self.state != GameState.WAIT_HUMAN:
@@ -329,13 +451,17 @@ class MatchController:
             return False
         if not accepted:
             if not self.check_timeout():
-                if self._active_search is not None:
+                if self.state == GameState.WAIT_AI_MOVE:
+                    self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
+                                               moving_side, "受理済みのAI着手を確定できませんでした。"))
+                elif self._active_search is not None:
                     self._lose(moving_side, EndReason.ILLEGAL_MOVE)
                 else:
                     self._set_status("不正な手です。")
             return False
 
         self._active_search = None
+        self._ai_move_due_at = None
         clock_snapshot = None
         clock_result = None
         if self.match_clock is not None:
@@ -389,7 +515,6 @@ class MatchController:
         return self.undo_moves(1) > 0
 
 
-    @_committing_match_state
     def undo_moves(self, count: int, *, defer_start: bool = False) -> int:
         if self.state == GameState.PREPARING:
             return 0
@@ -398,9 +523,17 @@ class MatchController:
             self._set_status("AI思考中は待ったできません。")
             return 0
 
+        if self.state == GameState.WAIT_AI_MOVE:
+            self._set_status("AIの着手反映待機中は待ったできません。")
+            return 0
+
         if count <= 0:
             return 0
 
+        return self._undo_moves(count, defer_start=defer_start)
+
+    @_committing_match_state
+    def _undo_moves(self, count: int, *, defer_start: bool) -> int:
         undone_count = 0
         was_ended = self.is_ended()
         if was_ended and len(self.position.get_move_history()) < count:
@@ -466,6 +599,7 @@ class MatchController:
         self.result = result
         self._active_search = None
         self.state = GameState.ENDED
+        self._discard_pending_ai_move()
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
         if self._on_end_committed is not None:

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 
 from source.controller.game_controller import GameController
+from source.gui.ai_move_preferences import load_ai_move_min_ms, store_ai_move_min_ms
 from source.gui.autosave_preferences import load_autosave_preferences, store_autosave_preferences
 from source.gui.autosave_status import AutosaveDetailsDialog
 from source.gui.board_display_group import BoardDisplayGroup
@@ -746,6 +747,7 @@ class MainWindow(QMainWindow):
         try:
             preferences = self.file_actions.dialogs.settings
             self.match_setting_dialog.load_autosave_settings(load_autosave_preferences(preferences))
+            self.match_setting_dialog.load_ai_move_min_ms(load_ai_move_min_ms(preferences))
             if self.match_setting_dialog.exec():
                 settings = self.match_setting_dialog.get_settings()
                 next_autosave = settings.get("autosave", AutosaveSettings())
@@ -756,6 +758,8 @@ class MainWindow(QMainWindow):
 
                 def accepted() -> None:
                     self.leave_replay()
+                    if "ai_move_min_ms" in settings:
+                        store_ai_move_min_ms(preferences, settings["ai_move_min_ms"])
                     if self.match_setting_dialog.autosave_to_remember is not None:
                         store_autosave_preferences(preferences, self.match_setting_dialog.autosave_to_remember)
 

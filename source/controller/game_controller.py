@@ -6,12 +6,14 @@ from datetime import datetime
 from functools import partial
 from threading import Event
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from source.core import rules
 from source.core.move import Move
 from source.core.position import Position
-from source.controller.match_controller import EndReason, GameState, HumanTurn, MatchController, MatchResult, SearchRequest
+from source.controller.match_controller import (
+    EndReason, GameState, HumanTurn, MatchController, MatchResult, SearchRequest, validate_ai_move_min_ms,
+)
 from source.controller.match_clock import MatchClock
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
@@ -85,6 +87,7 @@ class GameController:
         self._switching_match = False
         self._replay_active = False
         self._selection_revision = 0
+        self._ai_move_timer: QTimer | None = None
 
         self.match_controller = MatchController(
             on_position_changed=self._refresh_view,
@@ -92,6 +95,7 @@ class GameController:
             on_status_changed=self._set_status,
             on_game_over=self._on_game_over,
             on_end_committed=self._on_end_committed,
+            schedule_ai_move=self._schedule_ai_move,
         )
 
         self.black_player = HumanPlayer("black", self)
@@ -143,7 +147,7 @@ class GameController:
             return "対局状態の更新完了後に棋譜を閲覧してください。"
         if self._pending_rematch is not None or self._scheduled_rematch is not None:
             return "指し直しの処理中は棋譜を閲覧できません。"
-        if match.has_active_search or (clock is not None and (
+        if match.has_active_search or match.state == GameState.WAIT_AI_MOVE or (clock is not None and (
             clock.current_side is not None or clock.turn_started_at is not None
         )):
             return "対局の終了後に棋譜を閲覧してください。"
@@ -250,6 +254,7 @@ class GameController:
         match_clock = None
         if settings is not None:
             settings = settings.copy()
+            validate_ai_move_min_ms(settings.get("ai_move_min_ms", 0))
             if not isinstance(settings.get("autosave", AutosaveSettings()), AutosaveSettings):
                 raise ValueError("自動保存設定が不正です。")
             time_mode = str(settings.get("time_mode", "none"))
@@ -306,6 +311,7 @@ class GameController:
             self._configure_players()
             self.match_controller.new_game(
                 position, defer_start=True, end_settings=end_settings, implicit_start=implicit_start,
+                ai_move_min_ms=(settings or {}).get("ai_move_min_ms", 0),
             )
             self._start_engines()
         finally:
@@ -377,12 +383,30 @@ class GameController:
             self.match_controller.complete_preparation()
 
     def _on_engine_failure(self, player: AIPlayer, request: SearchRequest | None, message: str) -> None:
-        if self._engines.get(player.side) is not player or self.match_controller.is_ended():
+        match = self.match_controller
+        if (self._engines.get(player.side) is not player or player.engine_match_id != match.match_id
+                or match.is_ended()):
             return
         if request is None:
-            self.match_controller.engine_failed(player.side, message)
+            match.engine_failed(player.side, message)
         else:
-            self.match_controller.submit_ai_error(request, message)
+            match.submit_ai_error(request, message)
+
+    def _schedule_ai_move(self, delay_ms: int, on_due: Callable[[], None]) -> Callable[[], None]:
+        if self._ai_move_timer is None:
+            parent = self._board_widget if isinstance(self._board_widget, QObject) else None
+            self._ai_move_timer = QTimer(parent)
+            self._ai_move_timer.setSingleShot(True)
+            self._ai_move_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        timer = self._ai_move_timer
+        connection = timer.timeout.connect(on_due)
+        timer.start(delay_ms)
+
+        def cancel() -> None:
+            timer.stop()
+            QObject.disconnect(connection)
+
+        return cancel
 
     def _on_game_over(self, result: str | None) -> None:
         match = self.match_controller

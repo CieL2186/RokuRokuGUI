@@ -22,6 +22,7 @@ from source.core.position import Position
 from source.controller.match_clock import MatchClock
 from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
 from source.kifu.live_record import BattleStart
+from source.debug_log import LogKind
 
 
 class GameState(Enum):
@@ -121,6 +122,7 @@ class MatchController:
         *,
         now: Callable[[], float] | None = None,
         schedule_ai_move: Callable[[int, Callable[[], None]], Callable[[], None]] | None = None,
+        on_ai_log: Callable[[SearchRequest, LogKind, Move | str], None] | None = None,
     ) -> None:
         self.position = Position()
         self.state = GameState.READY
@@ -141,6 +143,7 @@ class MatchController:
         self._active_search: SearchRequest | None = None
         self._now = now or time.perf_counter
         self._schedule_ai_move = schedule_ai_move
+        self._on_ai_log = on_ai_log
         self._ai_move_min_ms = 0
         self._ai_move_due_at: float | None = None
         self._pending_ai_move: PendingAiMove | None = None
@@ -158,6 +161,10 @@ class MatchController:
     @property
     def match_id(self) -> int:
         return self._match_id
+
+    @property
+    def turn_id(self) -> int:
+        return self._turn_id
 
     @property
     def capture_busy(self) -> bool:
@@ -357,14 +364,16 @@ class MatchController:
             return False
         if clock is not None:
             clock.freeze_current_turn(elapsed)
+        self._trace_ai(request, LogKind.ACCEPTED, move)
         if accepted_at >= due_at:
-            return self._apply_move(move)
+            return self._apply_move(move, ai_accepted=True)
 
         self._active_search = None
         self.state = GameState.WAIT_AI_MOVE
         pending = PendingAiMove(request, move, self._revision, self.position.phase, due_at)
         self._pending_ai_move = pending
         self._arm_ai_move_timer(pending, accepted_at)
+        self._trace_ai(request, LogKind.WAITING, move)
         self._set_status(f"{self._side_label(request.side)} AIの着手を反映するまで待機中です。")
         return True
 
@@ -394,7 +403,8 @@ class MatchController:
 
         # 履歴更新・表示の通知前に保留を消費し、再入や重複したタイマー通知を拒否する。
         self._pending_ai_move = None
-        self._apply_move(pending.move)
+        if not self._apply_move(pending.move, ai_request=request, ai_accepted=True):
+            self._trace_ai(request, LogKind.CANCELLED, pending.move)
 
     def _stop_ai_move_timer(self) -> None:
         cancel = self._cancel_ai_move_timer
@@ -403,9 +413,16 @@ class MatchController:
             cancel()
 
     def _discard_pending_ai_move(self) -> None:
+        pending = self._pending_ai_move
         self._ai_move_due_at = None
         self._pending_ai_move = None
         self._stop_ai_move_timer()
+        if pending is not None:
+            self._trace_ai(pending.request, LogKind.CANCELLED, pending.move)
+
+    def _trace_ai(self, request: SearchRequest | None, kind: LogKind, value: Move | str) -> None:
+        if self._on_ai_log is not None and request is not None:
+            self._on_ai_log(request, kind, value)
 
     def human_turn(self) -> HumanTurn | None:
         if self.state != GameState.WAIT_HUMAN:
@@ -436,12 +453,14 @@ class MatchController:
         return True
 
     @_committing_match_state
-    def _apply_move(self, move: Move) -> bool:
+    def _apply_move(self, move: Move, *, ai_request: SearchRequest | None = None,
+                    ai_accepted: bool = False) -> bool:
         if self.check_timeout():
             return False
 
         moving_side = self.current_side()
         placement = self.position.phase == "配置"
+        request = ai_request or self._active_search
 
         try:
             accepted = self.position.do_move(move)
@@ -474,6 +493,9 @@ class MatchController:
             self._finish_timeout(moving_side)
             return False
 
+        if not ai_accepted:
+            self._trace_ai(request, LogKind.ACCEPTED, move)
+        self._trace_ai(request, LogKind.COMMITTED, move)
         self._clock_history.append(clock_snapshot)
         if placement:
             if self._implicit_start and self.started_at is None:
@@ -596,12 +618,19 @@ class MatchController:
             return
 
         previous_state = self.state
+        active_search = self._active_search
+        pending = self._pending_ai_move
         self.result = result
         self._active_search = None
         self.state = GameState.ENDED
         self._discard_pending_ai_move()
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
+        if active_search is not None:
+            kind = LogKind.ERROR if result.reason in (EndReason.ENGINE_ERROR, EndReason.INTERNAL_ERROR) else LogKind.ENDED
+            self._trace_ai(active_search, kind, result.reason.value)
+        elif pending is not None and result.reason in (EndReason.ENGINE_ERROR, EndReason.INTERNAL_ERROR):
+            self._trace_ai(pending.request, LogKind.ERROR, result.reason.value)
         if self._on_end_committed is not None:
             try:
                 self._on_end_committed(previous_state, result)

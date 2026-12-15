@@ -2,6 +2,7 @@
 
 from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
+from enum import Enum, auto
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -17,7 +18,17 @@ AUTOSAVE_LIMIT = 8
 REMATCH_BACKLOG = 7
 FAILED_LIMIT = 3
 RETRY_LIMIT = 2
+SAVE_HISTORY_LIMIT = 30
 _RETRYABLE = {Error.DESTINATION, Error.FILE_EXISTS, Error.TEMP_CREATE, Error.WRITE, Error.PUBLISH}
+
+
+class AutoSaveState(Enum):
+    WAITING = auto()
+    SAVING = auto()
+    SAVED = auto()
+    FAILED = auto()
+    UNACCEPTED = auto()
+    CANCELLED = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +64,8 @@ class KifuSaveManager(QObject):
         self._active: ManualSave | AutoSave | None = None
         self._last_manual = False
         self._latest_key = (0, 0)
+        self._observed_key: tuple[int, int] | None = None
+        self._auto_outcomes: OrderedDict[tuple[int, int], AutoSaveState] = OrderedDict()
         self._sealed = False
         self._discarding = False
         self._pump = QTimer(self)
@@ -61,7 +74,7 @@ class KifuSaveManager(QObject):
         self.accepted = self.duplicates = self.unaccepted = 0
         self.succeeded = self.failed = self.cancelled = self.retries = 0
         self.latest: tuple[str, Path] | None = None
-        self.history: deque[str] = deque(maxlen=30)
+        self.history: deque[str] = deque(maxlen=SAVE_HISTORY_LIMIT)
         self.retryable: OrderedDict[tuple[int, int], AutoSave] = OrderedDict()
 
     @property
@@ -92,6 +105,26 @@ class KifuSaveManager(QObject):
     def unsaved(self) -> int:
         return self.failed + self.unaccepted + self.cancelled
 
+    def observe_auto(self, key: tuple[int, int] | None) -> None:
+        # Keep the currently displayable outcome even if other jobs finish afterwards.
+        self._observed_key = key
+
+    def auto_state(self, key: tuple[int, int]) -> AutoSaveState | None:
+        if isinstance(self._active, AutoSave) and self._active.event.key == key:
+            return AutoSaveState.SAVING
+        if any(job.event.key == key for job in self._queue):
+            return AutoSaveState.WAITING
+        if key in self.retryable:
+            return AutoSaveState.FAILED
+        return self._auto_outcomes.get(key)
+
+    def _remember_auto(self, key: tuple[int, int], state: AutoSaveState) -> None:
+        self._auto_outcomes[key] = state
+        self._auto_outcomes.move_to_end(key)
+        if len(self._auto_outcomes) > SAVE_HISTORY_LIMIT:
+            oldest = next(item for item in self._auto_outcomes if item != self._observed_key)
+            del self._auto_outcomes[oldest]
+
     def submit_auto(self, event: AutosaveEvent) -> bool:
         # End events are delivered synchronously by the single live controller.
         if event.key <= self._latest_key:
@@ -118,6 +151,7 @@ class KifuSaveManager(QObject):
 
     def _reject(self, job: AutoSave, reason: str) -> bool:
         self.unaccepted += 1
+        self._remember_auto(job.event.key, AutoSaveState.UNACCEPTED)
         self.history.append(f"未受付 {job.label}\n{reason}")
         self._pump.start()
         return False
@@ -198,6 +232,7 @@ class KifuSaveManager(QObject):
         elif isinstance(job, AutoSave):
             if result is not None:
                 self.succeeded += 1
+                self._remember_auto(job.event.key, AutoSaveState.SAVED)
                 self.latest = job.label, result.destination
                 if result.cleanup_warning:
                     self.history.append(f"{job.label}\n{result.destination}\n{result.cleanup_warning}")
@@ -209,10 +244,12 @@ class KifuSaveManager(QObject):
 
     def _cancel_auto(self, job: AutoSave) -> None:
         self.cancelled += 1
+        self._remember_auto(job.event.key, AutoSaveState.CANCELLED)
         self.history.append(f"未保存 {job.label}\n保存を取り消しました。")
 
     def _fail_auto(self, job: AutoSave, error: Exception | None) -> None:
         self.failed += 1
+        self._remember_auto(job.event.key, AutoSaveState.FAILED)
         detail = str(error) if error else "保存結果を取得できませんでした。"
         diagnostic = getattr(error, "diagnostic", None)
         if diagnostic is not None:

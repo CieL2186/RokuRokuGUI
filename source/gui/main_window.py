@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QFont, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 
 
 from source.controller.game_controller import GameController
+from source.controller.game_result import GameResult
 from source.gui.ai_move_preferences import load_ai_move_min_ms, store_ai_move_min_ms
 from source.gui.autosave_preferences import load_autosave_preferences, store_autosave_preferences
 from source.gui.autosave_status import AutosaveDetailsDialog
@@ -29,8 +32,10 @@ from source.gui.board_display_group import BoardDisplayGroup
 from source.gui.move_list_widget import MoveListWidget
 from source.gui.match_setting_dialog import MatchSettingDialog
 from source.gui.debug_window import DebugWindow
+from source.gui.game_result_dialog import GameResultDialog
+from source.gui.game_result_preferences import load_show_game_result, store_show_game_result
 from source.gui.kifu_io import KifuFileActions
-from source.gui.kifu_save_manager import AUTOSAVE_LIMIT
+from source.gui.kifu_save_manager import AUTOSAVE_LIMIT, AutoSaveState
 from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
 from source.core.move import Move
@@ -48,6 +53,25 @@ class _ReplayRequest:
     current_match: bool
     view_generation: int
     path: Path | None
+
+
+class _ResultDisplay(Enum):
+    NEW = auto()
+    PENDING = auto()
+    AUTO_SHOWN = auto()
+    MANUAL_SHOWN = auto()
+    DISMISSED = auto()
+    SKIPPED = auto()
+
+
+_AUTOSAVE_TEXT = {
+    AutoSaveState.WAITING: "保存待機中",
+    AutoSaveState.SAVING: "保存中",
+    AutoSaveState.SAVED: "保存済み",
+    AutoSaveState.FAILED: "保存失敗",
+    AutoSaveState.UNACCEPTED: "未受付",
+    AutoSaveState.CANCELLED: "取消",
+}
 
 
 class MainWindow(QMainWindow):
@@ -94,6 +118,11 @@ class MainWindow(QMainWindow):
         self._match_dialog_active = False
         self._rematch_dialog_active = False
         self._closing_window = False
+        self._game_result_dialog: GameResultDialog | None = None
+        self._game_result_key: tuple[int, int] | None = None
+        self._queued_game_result_key: tuple[int, int] | None = None
+        self._restore_game_result_key: tuple[int, int] | None = None
+        self._result_display = _ResultDisplay.NEW
         self._close_discard = False
         self.exit_save_review = False
         self._deferred_replay: tuple[int, PreparedReplay | None, Exception | None] | None = None
@@ -143,6 +172,7 @@ class MainWindow(QMainWindow):
             turn_side_callback=self.board_display_group.set_turn_side,
             on_autosave=self.file_actions.saves.submit_auto,
             autosave_backlogged=self.file_actions.saves.backlogged,
+            on_game_result=self._on_game_result,
         )
 
         self._connect_signals()
@@ -183,6 +213,9 @@ class MainWindow(QMainWindow):
         self.replay_match_action = view_menu.addAction("この対局の棋譜を閲覧")
         self.replay_match_action.setEnabled(False)
         self.replay_match_action.triggered.connect(self.request_current_replay)
+        self.game_result_action = view_menu.addAction("この対局の結果…")
+        self.game_result_action.setEnabled(False)
+        self.game_result_action.triggered.connect(self._show_game_result_from_menu)
 
     def _setup_ui(self) -> None:
         central_widget = QWidget()
@@ -322,7 +355,12 @@ class MainWindow(QMainWindow):
             self._show_replay_notice("対局状態が変わったため、棋譜の準備を取り消しました。")
 
     def _on_undo_clicked(self) -> None:
+        if self._match_dialog_active or self._rematch_dialog_active or QApplication.activeModalWidget() is not None:
+            return
+        if self.controller.game_result is not None and self.controller.terminal_undo_unavailable() is None:
+            self._suspend_game_result()
         self.controller.undo_move()
+        self._update_match_actions()
 
     def _set_status(self, text: str) -> None:
         full_text = f"状態: {text}"
@@ -341,13 +379,140 @@ class MainWindow(QMainWindow):
         self.resign_action.setEnabled(controller.human_turn_to_resign() is not None)
         self.replay_match_action.setEnabled(
             not self._closing_window and not self._match_dialog_active and controller.is_ended()
-            and self.file_actions.open_unavailable() is None
+            and self._replay_request is None and self._current_replay_unavailable() is None
         )
         self.open_kifu_action.setEnabled(self.file_actions.open_unavailable() is None)
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
         self.match_action.setEnabled(not self._closing_window)
         self.undo_button.setEnabled(not self._closing_window)
         self._refresh_autosave_status()
+        self._refresh_game_result_action()
+
+    def _can_show_game_result(self) -> bool:
+        return (self.isVisible() and not self._closing_window and self._replay is None
+                and self._replay_request is None and not self._match_dialog_active
+                and not self._rematch_dialog_active and self.file_actions.dialog is None
+                and QApplication.activeModalWidget() is None and self.controller.can_show_game_result())
+
+    def _refresh_game_result_action(self) -> None:
+        result = None if self._closing_window else self.controller.game_result
+        key = result.key if result is not None else None
+        if self._game_result_key != key:
+            self._game_result_key = key
+            self._restore_game_result_key = None
+            self._result_display = _ResultDisplay.NEW
+            self.file_actions.saves.observe_auto(key)
+            if self._game_result_dialog is not None:
+                self._game_result_dialog.hide()
+                self._game_result_dialog.clear_result()
+        if self._replay is not None:
+            if self._result_display in (_ResultDisplay.NEW, _ResultDisplay.PENDING):
+                self._result_display = _ResultDisplay.SKIPPED
+            if self._game_result_dialog is not None:
+                self._game_result_dialog.hide()
+
+        available = self._can_show_game_result()
+        self.game_result_action.setEnabled(available)
+        if result is not None and self._game_result_dialog is not None and self._game_result_dialog.isVisible():
+            self._update_game_result_dialog(result, available)
+        if (available and key is not None
+                and (self._result_display == _ResultDisplay.PENDING or self._restore_game_result_key == key)
+                and self._queued_game_result_key is None):
+            self._queued_game_result_key = key
+            QTimer.singleShot(0, self, lambda: self._show_scheduled_game_result(key))
+
+    def _on_game_result(self, result: GameResult) -> None:
+        if not hasattr(self, "controller") or self.controller.game_result is not result:
+            return
+        self._refresh_game_result_action()
+        if self._game_result_key == result.key and self._result_display == _ResultDisplay.NEW:
+            self._result_display = (_ResultDisplay.PENDING if result.auto_display and result.interruption is None
+                                    else _ResultDisplay.SKIPPED)
+            # 終局通知は対局更新中にも届く。更新を抜けてから表示条件を照合する。
+            self._match_action_refresh.start(0)
+
+    def _show_scheduled_game_result(self, key: tuple[int, int]) -> None:
+        if self._queued_game_result_key != key:
+            return
+        self._queued_game_result_key = None
+        result = self.controller.game_result
+        if (result is not None and result.key == key and self._game_result_key == key
+                and self._can_show_game_result()):
+            if self._restore_game_result_key == key:
+                self._present_game_result(result, self._result_display)
+            elif self._result_display == _ResultDisplay.PENDING:
+                self._present_game_result(result, _ResultDisplay.AUTO_SHOWN)
+        self._refresh_game_result_action()
+
+    def _show_game_result_from_menu(self) -> None:
+        self._refresh_game_result_action()
+        result = self.controller.game_result
+        if result is not None and self._can_show_game_result():
+            self._present_game_result(result, _ResultDisplay.MANUAL_SHOWN)
+
+    def _present_game_result(self, result: GameResult, display: _ResultDisplay) -> None:
+        if self._game_result_dialog is None:
+            self._game_result_dialog = GameResultDialog(self)
+            self._game_result_dialog.finished.connect(self._dismiss_game_result)
+            self._game_result_dialog.replay_requested.connect(self._replay_from_result)
+            self._game_result_dialog.undo_requested.connect(self._undo_from_result)
+            self._game_result_dialog.new_game_requested.connect(self._new_game_from_result)
+            self._game_result_dialog.save_details_requested.connect(self._autosave_details_from_result)
+        dialog = self._game_result_dialog
+        self._restore_game_result_key = None
+        self._result_display = display
+        dialog.set_game_result(result)
+        self._update_game_result_dialog(result, True)
+        dialog.show()
+        if display == _ResultDisplay.MANUAL_SHOWN:
+            dialog.raise_()
+            dialog.activateWindow()
+
+    def _dismiss_game_result(self) -> None:
+        self._restore_game_result_key = None
+        self._result_display = _ResultDisplay.DISMISSED
+
+    def _suspend_game_result(self) -> None:
+        dialog = self._game_result_dialog
+        if dialog is not None and dialog.isVisible():
+            self._restore_game_result_key = dialog.result_key
+            dialog.hide()
+
+    def _update_game_result_dialog(self, result: GameResult, available: bool) -> None:
+        dialog = self._game_result_dialog
+        dialog.set_actions(replay_unavailable=self._current_replay_unavailable(),
+                           undo_unavailable=self.controller.terminal_undo_unavailable(),
+                           available=available)
+        save_state = self.file_actions.saves.auto_state(result.key)
+        if not result.autosave_enabled:
+            text = "無効"
+        elif not result.autosave_eligible:
+            text = "保存対象外"
+        else:
+            text = _AUTOSAVE_TEXT.get(save_state, "状態を確認できません")
+        dialog.set_autosave_status(text, can_open_details=available, failed=save_state is AutoSaveState.FAILED)
+
+    def _result_action_available(self, key: tuple[int, int] | None) -> bool:
+        dialog = self._game_result_dialog
+        result = self.controller.game_result
+        return (result is not None and result.key == key and dialog is not None and dialog.result_key == key
+                and dialog.isVisible() and self._can_show_game_result())
+
+    def _replay_from_result(self, key: tuple[int, int] | None) -> None:
+        if self._result_action_available(key):
+            self.request_current_replay()
+
+    def _undo_from_result(self, key: tuple[int, int] | None) -> None:
+        if self._result_action_available(key) and self.controller.terminal_undo_unavailable() is None:
+            self._on_undo_clicked()
+
+    def _new_game_from_result(self, key: tuple[int, int] | None) -> None:
+        if self._result_action_available(key):
+            self._on_match_clicked(expected_result=key)
+
+    def _autosave_details_from_result(self, key: tuple[int, int] | None) -> None:
+        if self._result_action_available(key) and self.file_actions.saves.auto_state(key) is AutoSaveState.FAILED:
+            self._show_autosave_details(key=key)
 
     def _refresh_autosave_status(self) -> None:
         saves = self.file_actions.saves
@@ -372,11 +537,13 @@ class MainWindow(QMainWindow):
             self.exit_save_review = False
             self._close_retry.start(0)
 
-    def _show_autosave_details(self) -> None:
+    def _show_autosave_details(self, *, key: tuple[int, int] | None = None) -> None:
         if self._autosave_details is None:
             self._autosave_details = AutosaveDetailsDialog(self)
             self._autosave_details.destroyed.connect(self._clear_autosave_details)
         self._autosave_details.refresh()
+        if key is not None:
+            self._autosave_details.select_game(key)
         self._autosave_details.show()
         self._autosave_details.raise_()
 
@@ -409,10 +576,13 @@ class MainWindow(QMainWindow):
     def save_identity(self) -> tuple:
         return self._view_generation, self.controller.save_identity
 
+    def _current_replay_unavailable(self) -> str | None:
+        return self.file_actions._file_unavailable() or self._replay_unavailable(current_match=True)
+
     def request_current_replay(self) -> bool:
-        if self.file_actions._file_unavailable() is not None:
+        if self._replay_request is not None or self.file_actions._file_unavailable() is not None:
             return False
-        reason = self._replay_unavailable(current_match=True)
+        reason = self._current_replay_unavailable()
         if reason is not None:
             return self._reject_replay_request(reason)
         try:
@@ -444,6 +614,7 @@ class MainWindow(QMainWindow):
         self._request_number += 1
         path = source if isinstance(source, Path) else None
         self._replay_request = _ReplayRequest(self._request_number, identity, current_match, self._view_generation, path)
+        self._suspend_game_result()
         self._replay_preparation.prepare(self._request_number, source)
         text = "棋譜を読み込み、閲覧を準備しています。" if path is not None else "棋譜を準備しています。"
         self._show_replay_notice(text, preparing=True)
@@ -541,6 +712,7 @@ class MainWindow(QMainWindow):
         self._update_match_actions()
 
     def _enter_replay(self, session: ReplaySession) -> None:
+        self._restore_game_result_key = None
         self._view_generation += 1
         if self._replay is None:
             self._live_last_move = self.board_widget.last_move
@@ -701,6 +873,9 @@ class MainWindow(QMainWindow):
         saves.worker.shutdown()
         if self._autosave_details is not None:
             self._autosave_details.close()
+        if self._game_result_dialog is not None:
+            self._game_result_dialog.deleteLater()
+            self._game_result_dialog = None
         self.debug_window.close()
         super().closeEvent(event)
 
@@ -739,15 +914,18 @@ class MainWindow(QMainWindow):
             self._rematch_dialog_active = False
             self._update_match_actions()
 
-    def _on_match_clicked(self) -> None:
-        if self._closing_window or self._match_dialog_active or self.file_actions.dialog:
+    def _on_match_clicked(self, *, expected_result: tuple[int, int] | None = None) -> None:
+        if (self._closing_window or self._match_dialog_active or self._rematch_dialog_active
+                or self.file_actions.dialog or QApplication.activeModalWidget() is not None):
             return
         self._match_dialog_active = True
+        self._suspend_game_result()
         self._update_match_actions()
         try:
             preferences = self.file_actions.dialogs.settings
             self.match_setting_dialog.load_autosave_settings(load_autosave_preferences(preferences))
             self.match_setting_dialog.load_ai_move_min_ms(load_ai_move_min_ms(preferences))
+            self.match_setting_dialog.show_game_result_check.setChecked(load_show_game_result(preferences))
             if self.match_setting_dialog.exec():
                 settings = self.match_setting_dialog.get_settings()
                 next_autosave = settings.get("autosave", AutosaveSettings())
@@ -755,11 +933,18 @@ class MainWindow(QMainWindow):
                     raise ValueError("自動保存設定が不正です。")
                 if not self._confirm_autosave_capacity(next_autosave.enabled or self.controller.can_autosave_interruption()):
                     return
+                result = self.controller.game_result
+                if expected_result is not None and (
+                    result is None or result.key != expected_result or not self.controller.can_show_game_result()
+                ):
+                    return
 
                 def accepted() -> None:
                     self.leave_replay()
                     if "ai_move_min_ms" in settings:
                         store_ai_move_min_ms(preferences, settings["ai_move_min_ms"])
+                    if "show_game_result" in settings:
+                        store_show_game_result(preferences, settings["show_game_result"])
                     if self.match_setting_dialog.autosave_to_remember is not None:
                         store_autosave_preferences(preferences, self.match_setting_dialog.autosave_to_remember)
 

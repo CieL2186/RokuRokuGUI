@@ -16,6 +16,7 @@ from source.controller.match_controller import (
 )
 from source.controller.match_clock import MatchClock
 from source.controller.end_settings import Adjudication, EndSettings
+from source.controller.game_result import GameResult, InterruptionOrigin
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
@@ -50,6 +51,7 @@ class GameController:
         turn_side_callback: Callable[[str], None] | None = None,
         on_autosave: Callable[[AutosaveEvent], None] | None = None,
         autosave_backlogged: Callable[[], bool] | None = None,
+        on_game_result: Callable[[GameResult], None] | None = None,
     ) -> None:
         self._board_widget = board_widget
         self._move_list_widget = move_list_widget
@@ -77,6 +79,8 @@ class GameController:
         self._autosave = AutosaveSettings()
         self._on_autosave = on_autosave
         self._autosave_backlogged = autosave_backlogged
+        self._on_game_result = on_game_result
+        self._game_result: GameResult | None = None
         self._terminal_capture: AutosaveEvent | None = None
         self._automatic_restarts = 0
         self._finished_matches: list[FinishedMatch] = []
@@ -184,14 +188,62 @@ class GameController:
             white_name=settings.get("white_name"),
         )
 
+    @property
+    def game_result(self) -> GameResult | None:
+        match = self.match_controller
+        result = self._game_result
+        if (result is not None and not self._closing and result.interruption is not InterruptionOrigin.NEW_GAME
+                and match.is_ended() and result.key == (self._series_id, match.match_id)):
+            return result
+        return None
+
+    def can_show_game_result(self) -> bool:
+        return (self.game_result is not None and not self.match_controller.capture_busy
+                and not self._switching_match and self._after_reap is None and self._pending_rematch is None
+                and self._scheduled_rematch is None)
+
+    def _capture_game_result(self, result: MatchResult, *, autosave_eligible: bool) -> GameResult:
+        match = self.match_controller
+        settings = self._match_settings or {}
+        phase = match.position.phase
+        plies = len(match.position.move_history)
+        placement_plies: int | None = plies
+        battle_plies: int | None = 0
+        if phase == "対局":
+            boundary = match.battle_start
+            if boundary is not None and boundary.history_boundary <= plies:
+                placement_plies = boundary.history_boundary
+                battle_plies = plies - placement_plies
+            else:
+                placement_plies = battle_plies = None
+
+        interruption = None
+        if result.reason == EndReason.INTERRUPTED:
+            if self._closing:
+                interruption = InterruptionOrigin.APPLICATION_EXIT
+            elif self._after_reap is not None:
+                interruption = InterruptionOrigin.NEW_GAME
+            else:
+                interruption = InterruptionOrigin.MANUAL
+
+        return GameResult(
+            self._series_id, match.match_id, result,
+            str(settings.get("black_name") or ""), str(settings.get("white_name") or ""),
+            phase, placement_plies, battle_plies, phase == "対局", self._undo_plies(), interruption,
+            auto_display=settings.get("show_game_result", True),
+            autosave_enabled=self._autosave.enabled, autosave_eligible=autosave_eligible,
+        )
+
     def _on_end_committed(self, previous_state: GameState, result: MatchResult) -> None:
         match = self.match_controller
         if QThread.currentThread() != self._gui_thread:
             raise RuntimeError("終局棋譜は対局を管理するスレッドで取得してください。")
         key = (self._series_id, match.match_id)
+        eligible = self._autosave_eligible(previous_state, result.reason)
+        self._game_result = self._capture_game_result(result, autosave_eligible=eligible)
         if self._terminal_capture is not None and self._terminal_capture.key == key:
             return
-        save = self._on_autosave is not None and self._autosave_eligible(previous_state, result.reason)
+        save = self._on_autosave is not None and eligible
         archive = result.adjudication is not None and result.adjudication.restarts
         if not save and not archive:
             return
@@ -255,6 +307,8 @@ class GameController:
         if settings is not None:
             settings = settings.copy()
             validate_ai_move_min_ms(settings.get("ai_move_min_ms", 0))
+            if type(settings.get("show_game_result", True)) is not bool:
+                raise ValueError("終局時の結果表示設定が不正です。")
             if not isinstance(settings.get("autosave", AutosaveSettings()), AutosaveSettings):
                 raise ValueError("自動保存設定が不正です。")
             time_mode = str(settings.get("time_mode", "none"))
@@ -275,6 +329,7 @@ class GameController:
         if self._closing or self._replay_active:
             return
         self._pending_rematch = None
+        self._game_result = None
         self._after_reap = partial(
             self._begin_new_game, settings, position, match_clock=match_clock, end_settings=end_settings,
         )
@@ -298,6 +353,7 @@ class GameController:
                 self._finished_matches.clear()
             self._series_game += 1
             self._terminal_capture = None
+            self._game_result = None
             self._held_rematch = None
             self.clear_human_selection()
 
@@ -427,6 +483,8 @@ class GameController:
         elif self._pending_rematch is not None:
             self._set_status(self._status_text)
         self._schedule_rematch()
+        if self._on_game_result is not None and self._game_result is not None:
+            self._on_game_result(self._game_result)
 
     def _on_engine_idle(self, player: AIPlayer) -> None:
         if self._engines.get(player.side) is player:
@@ -608,31 +666,38 @@ class GameController:
 
         player.cancel_promotion_choice()
 
+    def _undo_transition_in_progress(self) -> bool:
+        match = self.match_controller
+        return (self._replay_active or self._closing or self._after_reap is not None
+                or self._switching_match or match.capture_busy or match.state == GameState.PREPARING)
+
+    def terminal_undo_unavailable(self) -> str | None:
+        if not self.match_controller.is_ended() or self._undo_transition_in_progress():
+            return "対局状態の更新が完了してから待ったを行ってください。"
+        if len(self.position.move_history) < self._undo_plies():
+            return "戻せる自分の手がまだありません。" if self._is_human_vs_ai() else "これ以上戻せません。"
+        return None
+
     def undo_move(self) -> None:
-        if (self._replay_active or self._closing or self._after_reap is not None
-                or self.match_controller.state == GameState.PREPARING):
+        if self._undo_transition_in_progress():
             return
         self.clear_human_selection()
 
-        undo_count = 2 if self._is_human_vs_ai() else 1
-
-        history = self.position.get_move_history()
-
-        if self._engines and self.match_controller.is_ended() and len(history) < undo_count:
-            return
-
-        if self._is_human_vs_ai() and len(history) < 2:
-            self._set_status("戻せる自分の手がまだありません。")
-            return
-
-        if self._pending_rematch is not None and len(history) >= undo_count:
+        undo_count = self._undo_plies()
+        if self.match_controller.is_ended():
+            if (reason := self.terminal_undo_unavailable()) is not None:
+                if not self._engines:
+                    self._set_status(reason)
+                return
             self._pending_rematch = None
-
-        if self.match_controller.is_ended() and history:
             self._after_reap = partial(self._resume_after_undo, undo_count)
             if self._engines:
                 self._set_status("AIエンジンを回収中です。回収後に待ったを適用します。")
             self._continue_after_reap()
+            return
+
+        if self._is_human_vs_ai() and len(self.position.move_history) < undo_count:
+            self._set_status("戻せる自分の手がまだありません。")
             return
 
         undone_count = self.match_controller.undo_moves(undo_count)
@@ -644,6 +709,7 @@ class GameController:
 
     def _resume_after_undo(self, count: int) -> None:
         if self.match_controller.undo_moves(count, defer_start=True):
+            self._game_result = None
             # A resumed match can itself end during preparation.
             if self._terminal_capture and self._terminal_capture.key[1] != self.match_controller.match_id:
                 self._terminal_capture = None
@@ -763,6 +829,9 @@ class GameController:
         white_is_human = getattr(self.white_player, "is_human", False)
 
         return black_is_human != white_is_human
+
+    def _undo_plies(self) -> int:
+        return 2 if self._is_human_vs_ai() else 1
 
     def _rebuild_move_list(self) -> None:
         if self._move_list_widget is None:

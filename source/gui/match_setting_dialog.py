@@ -575,6 +575,8 @@ class MatchSettingDialog(QDialog):
         )
         self.ai_move_min_label.setToolTip(tooltip)
         self.ai_move_min_combo.setToolTip(tooltip)
+        self.show_game_result_check = QCheckBox("終局時に結果を表示")
+        self.show_game_result_check.setChecked(True)
 
         layout.addWidget(self.max_moves_check, 0, 0)
         layout.addWidget(self.max_moves_spin, 0, 1)
@@ -583,6 +585,7 @@ class MatchSettingDialog(QDialog):
         layout.addWidget(self.lose_on_time_check, 1, 0, 1, 3)
         layout.addWidget(self.ai_move_min_label, 2, 0, 1, 2)
         layout.addWidget(self.ai_move_min_combo, 2, 2)
+        layout.addWidget(self.show_game_result_check, 3, 0, 1, 3)
 
         return group
 
@@ -1053,6 +1056,7 @@ class MatchSettingDialog(QDialog):
             **self._get_search_settings(time_mode),
             **self._get_end_settings(),
             "ai_move_min_ms": self.ai_move_min_combo.currentData(),
+            "show_game_result": self.show_game_result_check.isChecked(),
             "black_player": "AI" if self.black_engine_radio.isChecked() else "Human",
             "black_name": self.black_name_edit.text().strip(),
             "black_engine_path": self.black_engine_combo.currentText().strip(),

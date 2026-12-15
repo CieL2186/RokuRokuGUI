@@ -26,6 +26,7 @@ class AutosaveDetailsDialog(QDialog):
         buttons = QHBoxLayout()
         self.retry_button = QPushButton("保存先を選んで再試行…")
         self.retry_button.clicked.connect(self._retry)
+        self.failed_games.currentIndexChanged.connect(self._refresh_retry_enabled)
         self.manual_retry = QPushButton("手動保存をやり直す…")
         self.manual_retry.clicked.connect(window.file_actions.retry_exit_save)
         self.leave = QPushButton("未保存を承認して終了…")
@@ -57,13 +58,24 @@ class AutosaveDetailsDialog(QDialog):
         self.failed_games.clear()
         for key, job in reversed(saves.retryable.items()):
             self.failed_games.addItem(job.label, key)
-        index = self.failed_games.findData(previous)
+        index = self._game_index(previous)
         if index >= 0:
             self.failed_games.setCurrentIndex(index)
-        self.retry_button.setEnabled(bool(saves.retryable) and saves.normal_count < AUTOSAVE_LIMIT)
+        self._refresh_retry_enabled()
         self.manual_retry.setVisible(window.file_actions.exit_failed_plan is not None)
         self.manual_retry.setEnabled(window.file_actions.saving is None)
         self.leave.setVisible(window.exit_save_review)
+
+    def select_game(self, key: tuple[int, int]) -> None:
+        self.failed_games.setCurrentIndex(self._game_index(key))
+
+    def _game_index(self, key: tuple[int, int] | None) -> int:
+        # QtのfindDataはPythonのタプルを値で比較しない。
+        return next((i for i in range(self.failed_games.count()) if self.failed_games.itemData(i) == key), -1)
+
+    def _refresh_retry_enabled(self) -> None:
+        self.retry_button.setEnabled(self.failed_games.currentData() in self.saves.retryable
+                                     and self.saves.normal_count < AUTOSAVE_LIMIT)
 
     def _retry(self) -> None:
         key = self.failed_games.currentData()

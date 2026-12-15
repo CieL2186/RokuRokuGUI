@@ -3,18 +3,26 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from threading import Event
-from time import monotonic_ns
+from time import monotonic_ns, perf_counter_ns, time_ns
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from source.controller.match_controller import SearchRequest
+from source.debug_log import DebugLogInbox, LogContext, LogDirection, LogKind
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
-from source.engine.usi_parser import BestMoveKind, ResponseKind, USIIdentity, USIParser
+from source.engine.usi_parser import BestMoveKind, ResponseKind, USIIdentity, USIParser, USIResponse
 from source.engine.usi_process import USIProcess
 
 
 MAX_QT_TIMER_MS = 2_147_483_647
 NS_PER_MS = 1_000_000
+_REPLY_LOG_KINDS = {
+    ResponseKind.ID: LogKind.PROTOCOL,
+    ResponseKind.USI_OK: LogKind.PROTOCOL,
+    ResponseKind.READY_OK: LogKind.PROTOCOL,
+    ResponseKind.INFO: LogKind.INFO,
+    ResponseKind.BEST_MOVE: LogKind.BESTMOVE,
+}
 
 
 class EngineState(Enum):
@@ -45,6 +53,7 @@ class EngineSearch:
     position_command: str
     go_command: str = FALLBACK_GO_COMMAND
     response_timeout_ms: int | None = None
+    debug_context: LogContext | None = None
 
 
 class AIWorker(QObject):
@@ -84,6 +93,24 @@ class AIWorker(QObject):
         self._deadline: QTimer | None = None
         self._deadline_ns: int | None = None
         self._identity = USIIdentity()
+        self._debug_inbox: DebugLogInbox | None = None
+        self._debug_context: LogContext | None = None
+        self._legacy_debug = True
+
+    def set_debug_log(self, inbox: DebugLogInbox, context: LogContext, *, legacy: bool) -> None:
+        """Set immutable engine context before moving the worker to its thread."""
+        self._debug_inbox = inbox
+        self._debug_context = context
+        self._legacy_debug = legacy
+
+    @property
+    def _records_debug(self) -> bool:
+        return self._debug_inbox is not None and self._debug_inbox.enabled
+
+    def _search_debug_context(self) -> LogContext | None:
+        if self._active_search is not None:
+            return self._active_search.debug_context
+        return self._debug_context
 
     @Slot()
     def start(self) -> None:
@@ -101,11 +128,13 @@ class AIWorker(QObject):
         self._process.started.connect(self._on_started)
         self._process.stdout_line.connect(self._on_stdout)
         self._process.stderr_line.connect(self._on_stderr)
+        self._process.oversized_line.connect(self._on_oversized_line)
         self._process.error.connect(self._on_process_error)
         self._process.finished.connect(self._on_process_finished)
 
         self._transition(EngineState.STARTING, self.timeouts.startup_ms)
-        self._log(f"start: {self.engine_path}")
+        if self._legacy_debug or self._records_debug:
+            self._log(f"start: {self.engine_path}")
         try:
             self._process.start(self.engine_path, self.arguments)
         except (OSError, ValueError) as exc:
@@ -122,12 +151,16 @@ class AIWorker(QObject):
         self._active_search = search
         self._resignation_reported = False
         self._transition(EngineState.SEARCHING)
+        if self._records_debug and search.debug_context is not None:
+            self._debug_inbox.post(LogKind.SEARCH, "探索開始", search.debug_context)
         if not self._send(search.position_command):
             return
         if self._closing_requested is not None and self._closing_requested.is_set():
             # go はまだ送っていない。キュー済みの shutdown に勝敗通知と終了を任せる。
             self._active_search = None
             self._transition(EngineState.READY)
+            if self._records_debug and search.debug_context is not None:
+                self._debug_inbox.post(LogKind.CANCELLED, "go 送信前に探索を取り消しました。", search.debug_context)
             return
         if not self._send(search.go_command):
             return
@@ -137,10 +170,11 @@ class AIWorker(QObject):
             timeout_ms = self.timeouts.search_ms
         if timeout_ms is not None:
             self._start_deadline(timeout_ms)
-            self._log(
-                f"探索応答期限: go 送信から {timeout_ms} ms "
-                f"(match_id={search.request.match_id}, search_id={search.request.search_id})"
-            )
+            if self._legacy_debug or self._records_debug:
+                self._log(
+                    f"探索応答期限: go 送信から {timeout_ms} ms "
+                    f"(match_id={search.request.match_id}, search_id={search.request.search_id})"
+                )
 
     def _start_deadline(self, timeout_ms: int, *, started_ns: int | None = None) -> None:
         now_ns = monotonic_ns()
@@ -186,14 +220,31 @@ class AIWorker(QObject):
                 self._deadline.start(timeout_ms)
 
     def _log(self, message: str) -> None:
-        self.debug_log.emit(f"[{self.side}] {message}")
+        if self._legacy_debug:
+            self.debug_log.emit(f"[{self.side}] {message}")
+        if self._records_debug and (context := self._search_debug_context()) is not None:
+            self._debug_inbox.post(LogKind.ENGINE, message, context)
 
     def _send(self, command: str, *, timeout_ms: int | None = None) -> bool:
         state = self.state
         if self._process is not None and self._process.send_line(command):
             if timeout_ms is not None and self.state == state:
                 self._start_deadline(timeout_ms)
-            self._log(f"> {command}")
+            if self._legacy_debug:
+                self.debug_log.emit(f"[{self.side}] > {command}")
+            if self._records_debug:
+                kind = LogKind.ENGINE
+                context = self._debug_context
+                if command.startswith("position "):
+                    kind, context = LogKind.POSITION, self._search_debug_context()
+                elif command.startswith("go "):
+                    kind, context = LogKind.GO, self._search_debug_context()
+                elif command == "stop":
+                    kind, context = LogKind.ENDED, self._search_debug_context()
+                elif command in ("usi", "isready", "usinewgame", "quit") or command.startswith("gameover "):
+                    kind = LogKind.PROTOCOL
+                if context is not None:
+                    self._debug_inbox.post(kind, command, context, LogDirection.SEND)
             return True
         self._fail(f"USI コマンドの送信に失敗しました: {command}")
         return False
@@ -210,9 +261,21 @@ class AIWorker(QObject):
 
     @Slot(str)
     def _on_stdout(self, line: str) -> None:
-        if line:
-            self._log(f"< {line}")
+        if line and self._legacy_debug:
+            self.debug_log.emit(f"[{self.side}] < {line}")
         response = USIParser.parse(line)
+        capture = self._debug_inbox.capture_token if self._debug_inbox is not None else None
+        context = self._search_debug_context() if capture and capture[0] and line else None
+        if context is not None:
+            observed, utc = perf_counter_ns(), time_ns()
+        self._handle_response(response)
+        # Deliver ready/bestmove/info to their own consumers before publishing diagnostic text.
+        if context is not None:
+            kind = _REPLY_LOG_KINDS.get(response.kind, LogKind.ENGINE)
+            self._debug_inbox.post(kind, line, context, LogDirection.RECEIVE,
+                                   observed_ns=observed, utc_ns=utc, capture=capture)
+
+    def _handle_response(self, response: USIResponse) -> None:
         if self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.ID:
             entry = USIParser.parse_identity(response.text)
             if entry is not None:
@@ -280,7 +343,19 @@ class AIWorker(QObject):
 
     @Slot(str)
     def _on_stderr(self, line: str) -> None:
-        self._log(f"! {line}")
+        if self._legacy_debug:
+            self.debug_log.emit(f"[{self.side}] ! {line}")
+        if self._records_debug and self._debug_context is not None:
+            self._debug_inbox.post(LogKind.ENGINE, line, self._debug_context, LogDirection.STDERR)
+
+    @Slot(str, int)
+    def _on_oversized_line(self, channel: str, limit: int) -> None:
+        if self._legacy_debug or self._records_debug:
+            message = f"USI {channel}: 上限 {limit} バイトを超えた行を除外しました。"
+            if self._legacy_debug:
+                self.debug_log.emit(f"[{self.side}] {message}")
+            if self._records_debug and self._debug_context is not None:
+                self._debug_inbox.post(LogKind.OVERSIZED, message, self._debug_context)
 
     @Slot()
     def _on_timeout(self) -> None:
@@ -325,9 +400,13 @@ class AIWorker(QObject):
         if self._resignation_reported and self._gameover_result is None:
             self._log(f"gameover 未送信: 投了応答後のエンジン異常: {message}")
         request = self._active_search.request if self._active_search is not None else None
-        identifiers = f" (match_id={request.match_id}, search_id={request.search_id})" if request else ""
-        self._log(f"通信エラー: {message}{identifiers}")
+        context = (self._search_debug_context() or self._debug_context) if self._records_debug else None
+        if self._legacy_debug:
+            identifiers = f" (match_id={request.match_id}, search_id={request.search_id})" if request else ""
+            self.debug_log.emit(f"[{self.side}] 通信エラー: {message}{identifiers}")
         self.error.emit(request, message)
+        if context is not None:
+            self._debug_inbox.post(LogKind.ERROR, message, context)
 
     def _fail(self, message: str) -> None:
         if self.state in (EngineState.STOPPING, EngineState.AWAITING_SHUTDOWN):
@@ -394,3 +473,5 @@ class AIWorker(QObject):
         self._transition(EngineState.FINISHED)
         self._active_search = None
         self.finished.emit()
+        if self._records_debug and self._debug_context is not None:
+            self._debug_inbox.post(LogKind.ENDED, "エンジン終了", self._debug_context)

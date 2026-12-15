@@ -144,7 +144,7 @@ class MainWindow(QMainWindow):
         self._setup_promotion_widget()
         self.board_display_group.geometry_changed.connect(self._reposition_promotion_widget)
 
-        self.debug_window = DebugWindow()
+        self.debug_window = DebugWindow(settings=self.file_actions.dialogs.settings)
         self._setup_menu()
 
         self.clock_timer = QTimer(self)
@@ -167,7 +167,7 @@ class MainWindow(QMainWindow):
             hand_selection_callback=self._update_hand_selection,
             promotion_request_callback=self._show_promotion_buttons,
             promotion_clear_callback=self._hide_promotion_buttons,
-            debug_log_callback=self.debug_window.append_log,
+            debug_log=self.debug_window.inbox,
             confirm_rematch=self._confirm_rematch,
             turn_side_callback=self.board_display_group.set_turn_side,
             on_autosave=self.file_actions.saves.submit_auto,
@@ -830,6 +830,7 @@ class MainWindow(QMainWindow):
                 return
             preserve_unstarted = self._replay is not None or self._replay_request is not None
             self._closing_window = True
+            self.debug_window.begin_shutdown()
             self._close_discard = self.file_actions._exit_mode == "cancel"
             self.clock_timer.stop()
             self._match_action_refresh.stop()
@@ -858,7 +859,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
-        if self.controller.drain_ai_turns() or self._replay_preparation.busy or saves.busy:
+        if self.controller.drain_ai_turns() or self._replay_preparation.busy or saves.busy or self.debug_window.export_busy:
             event.ignore()
             if not self._close_retry.isActive():
                 self._close_retry.start(50)
@@ -876,6 +877,7 @@ class MainWindow(QMainWindow):
         if self._game_result_dialog is not None:
             self._game_result_dialog.deleteLater()
             self._game_result_dialog = None
+        self.debug_window.shutdown()
         self.debug_window.close()
         super().closeEvent(event)
 

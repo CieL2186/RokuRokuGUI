@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
@@ -18,6 +20,7 @@ from source.controller.match_clock import MatchClock
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.game_result import GameResult, InterruptionOrigin
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
+from source.debug_log import DebugLogInbox, LogContext, LogEngine, LogKind, LogSeat
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
@@ -52,6 +55,7 @@ class GameController:
         on_autosave: Callable[[AutosaveEvent], None] | None = None,
         autosave_backlogged: Callable[[], bool] | None = None,
         on_game_result: Callable[[GameResult], None] | None = None,
+        debug_log: DebugLogInbox | None = None,
     ) -> None:
         self._board_widget = board_widget
         self._move_list_widget = move_list_widget
@@ -64,6 +68,8 @@ class GameController:
         self._promotion_request_callback = promotion_request_callback
         self._promotion_clear_callback = promotion_clear_callback
         self._debug_log_callback = debug_log_callback
+        self._structured_log = debug_log
+        self._engine_generation = 0
         self._match_settings: dict[str, object] | None = None
         self.match_clock: MatchClock | None = None
         self._engines: dict[str, AIPlayer] = {}
@@ -100,6 +106,7 @@ class GameController:
             on_game_over=self._on_game_over,
             on_end_committed=self._on_end_committed,
             schedule_ai_move=self._schedule_ai_move,
+            on_ai_log=self._record_ai_event if debug_log is not None else None,
         )
 
         self.black_player = HumanPlayer("black", self)
@@ -400,7 +407,8 @@ class GameController:
             return AIPlayer(
                 side=side,
                 engine_path=engine_path,
-                debug_log_callback=self._debug_log,
+                debug_log_callback=(self._debug_log if self._structured_log is None
+                                    or self._debug_log_callback is not None else None),
                 search_settings=search_settings,
             )
         return HumanPlayer(side, self)
@@ -410,7 +418,9 @@ class GameController:
             player for player in (self.black_player, self.white_player)
             if isinstance(player, AIPlayer)
         )
+        self._record_system("対局準備")
         if not players:
+            self._record_system("対局準備完了")
             self.match_controller.complete_preparation()
             return
 
@@ -428,6 +438,13 @@ class GameController:
             player.failed.connect(self._on_engine_failure)
             player.idle.connect(self._on_engine_idle)
         for player in players:
+            if self._structured_log is not None:
+                self._engine_generation += 1
+                engine = LogEngine(self._engine_generation, Path(player.engine_path).name)
+                player.set_structured_log(self._structured_log, LogContext(
+                    seat=LogSeat(player.side), engine=engine, series_id=self._series_id,
+                    match_id=self.match_controller.match_id, ai_seats=tuple(LogSeat(p.side) for p in players),
+                ))
             player.start_engine()
 
     def _on_engine_ready(self, player: AIPlayer) -> None:
@@ -436,6 +453,7 @@ class GameController:
             return
         self._awaiting_ready.remove(player)
         if not self._awaiting_ready:
+            self._record_system("対局準備完了")
             self.match_controller.complete_preparation()
 
     def _on_engine_failure(self, player: AIPlayer, request: SearchRequest | None, message: str) -> None:
@@ -473,6 +491,7 @@ class GameController:
             self._pending_rematch = RematchRequest(self._series_id, match._match_id, method)
         self._awaiting_ready.clear()
         self.clear_human_selection()
+        self._record_system(self._status_text, kind=LogKind.MATCH_END)
         if self._match_settings is not None:
             self._debug_log(f"[対局終了] {self._status_text}")
         if self._engines:
@@ -706,15 +725,17 @@ class GameController:
             return
 
         self._rebuild_move_list()
+        self._record_system(f"待った: {undone_count}手")
 
     def _resume_after_undo(self, count: int) -> None:
-        if self.match_controller.undo_moves(count, defer_start=True):
+        if undone_count := self.match_controller.undo_moves(count, defer_start=True):
             self._game_result = None
             # A resumed match can itself end during preparation.
             if self._terminal_capture and self._terminal_capture.key[1] != self.match_controller.match_id:
                 self._terminal_capture = None
             self._rebuild_move_list()
             self._configure_players()
+            self._record_system(f"終局後の待った: {undone_count}手")
             self._start_engines()
 
     def submit_human_move(self, move: Move) -> bool:
@@ -753,6 +774,9 @@ class GameController:
     def _add_move_to_list(self, side: str, move: Move) -> None:
         if self._move_list_widget is not None and hasattr(self._move_list_widget, "add_move"):
             self._move_list_widget.add_move(side, move.to_usi())
+        battle_start = self.match_controller.battle_start
+        if battle_start is not None and len(self.position.move_history) == battle_start.history_boundary:
+            self._record_system("配置完了", kind=LogKind.PHASE_END)
 
     def _set_status(self, text: str) -> None:
         self._status_text = text
@@ -762,8 +786,36 @@ class GameController:
     def _debug_log(self, text: str) -> None:
         if self._debug_log_callback is not None:
             self._debug_log_callback(text)
-        else:
+        elif self._structured_log is None:
             print(text)
+
+    def _log_context(self) -> LogContext:
+        match = self.match_controller
+        return LogContext(series_id=self._series_id, match_id=match.match_id, turn_id=match.turn_id,
+                          revision=match.revision, undo_generation=match.undo_generation,
+                          phase=match.position.phase, confirmed_plies=len(match.position.move_history),
+                          ai_seats=tuple(LogSeat(p.side) for p in (self.black_player, self.white_player)
+                                         if not p.is_human))
+
+    def _record_system(self, text: str, *, kind: LogKind = LogKind.SYSTEM) -> None:
+        if self._structured_log is not None and self._structured_log.enabled:
+            context = self._log_context()
+            if kind is LogKind.PHASE_END:
+                context = replace(context, phase="配置", max_search_phase_ply=context.confirmed_plies)
+            elif kind is LogKind.MATCH_END:
+                # A search may have targeted one more move than the number already committed.
+                if context.phase == "配置":
+                    context = replace(context, max_search_phase_ply=context.confirmed_plies + 1)
+                elif start := self.match_controller.battle_start:
+                    context = replace(context, max_search_phase_ply=context.confirmed_plies - start.history_boundary + 1)
+            self._structured_log.post(kind, text, context)
+
+    def _record_ai_event(self, request: SearchRequest, kind: LogKind, value: Move | str) -> None:
+        if self._structured_log is None or not self._structured_log.enabled:
+            return
+        player = self._engines.get(request.side)
+        if player is not None:
+            player.record_search_event(request, kind, value)
 
     def _notify_hand_selection(self, side: str | None, piece: str | None) -> None:
         if self._hand_selection_callback is not None:
@@ -1148,6 +1200,9 @@ class AIPlayer(QObject):
         self._closing = Event()
         self.engine_match_id: int | None = None
         self._engine_identity: USIIdentity | None = None
+        self._debug_inbox: DebugLogInbox | None = None
+        self._engine_context: LogContext | None = None
+        self._search_context: LogContext | None = None
 
     @property
     def is_busy(self) -> bool:
@@ -1160,11 +1215,46 @@ class AIPlayer(QObject):
     def set_match_controller(self, controller: MatchController) -> None:
         self.match_controller = controller
 
+    def set_structured_log(self, inbox: DebugLogInbox, context: LogContext) -> None:
+        self._debug_inbox = inbox
+        self._engine_context = context
+
+    def _capture_search_context(self, request: SearchRequest) -> LogContext | None:
+        if self._debug_inbox is None or not self._debug_inbox.enabled:
+            return None
+        match = self.match_controller
+        base = self._engine_context
+        assert match is not None and base is not None
+        confirmed = len(match.position.move_history)
+        phase = match.position.phase
+        phase_ply = None
+        if phase == "配置":
+            phase_ply = confirmed + 1
+        elif match.battle_start is not None:
+            phase_ply = confirmed - match.battle_start.history_boundary + 1
+        engine = base.engine
+        if engine is not None and self._engine_identity is not None:
+            identity = self._engine_identity
+            engine = replace(engine, name=identity.name or "", author=identity.author or "",
+                             version=identity.version or "")
+        return replace(base, engine=engine, search_id=request.search_id, turn_id=match.turn_id,
+                       revision=match.revision, undo_generation=match.undo_generation, phase=phase,
+                       confirmed_plies=confirmed, target_ply=confirmed + 1, phase_ply=phase_ply,
+                       seat_ply=(phase_ply + 1) // 2 if phase_ply is not None else None)
+
+    def record_search_event(self, request: SearchRequest, kind: LogKind, value: Move | str) -> None:
+        context = self._search_context
+        if (context is not None and context.search_id == request.search_id
+                and context.match_id == request.match_id and context.seat.value == request.side):
+            self._debug_inbox.post(kind, value.to_usi() if isinstance(value, Move) else value, context)
+
     def start_turn(self, request: SearchRequest) -> None:
         if (self._closing.is_set() or self.match_controller is None
                 or not self.match_controller.is_current_search(request)):
             return
 
+        self._search_context = self._capture_search_context(request)
+        self.record_search_event(request, LogKind.TURN, "AI手番開始")
         position_command = self.match_controller.get_position_command()
         go_command, timeout_ms, fallback_reason = build_search_limits(
             self.match_controller.match_clock, request.side, self.search_settings,
@@ -1172,9 +1262,12 @@ class AIPlayer(QObject):
         if self.match_controller.check_timeout():
             return
         if fallback_reason is not None:
-            self._on_debug_log(f"[{self.side}] {fallback_reason}")
+            if self._debug_inbox is None or self.debug_log_callback is not None:
+                self._on_debug_log(f"[{self.side}] {fallback_reason}")
+            self.record_search_event(request, LogKind.SYSTEM, fallback_reason)
         self._search_requested.emit(EngineSearch(
             request, position_command, go_command=go_command, response_timeout_ms=timeout_ms,
+            debug_context=self._search_context,
         ))
 
     def start_engine(self) -> None:
@@ -1183,27 +1276,35 @@ class AIPlayer(QObject):
         match = self.match_controller
         self.engine_match_id = match.match_id if match is not None else None
         self._engine_identity = None
-        settings = effective_search_settings(match.match_clock if match is not None else None, self.search_settings)
-        description = SEARCH_MODE_LABELS[settings.mode]
-        if settings.value is not None:
-            unit = "ms" if settings.mode == SearchMode.MOVETIME else ""
-            description += f" {settings.value}{unit}"
-        if self.search_settings is None:
-            description += "（設定省略時の既定値）"
-        self._on_debug_log(f"[{self.side}] 探索設定: {description}")
+        legacy = self._debug_inbox is None or self.debug_log_callback is not None
+        if legacy or self._debug_inbox.enabled:
+            settings = effective_search_settings(match.match_clock if match is not None else None, self.search_settings)
+            description = SEARCH_MODE_LABELS[settings.mode]
+            if settings.value is not None:
+                unit = "ms" if settings.mode == SearchMode.MOVETIME else ""
+                description += f" {settings.value}{unit}"
+            if self.search_settings is None:
+                description += "（設定省略時の既定値）"
+            if legacy:
+                self._on_debug_log(f"[{self.side}] 探索設定: {description}")
+            if self._debug_inbox is not None:
+                self._debug_inbox.post(LogKind.ENGINE, f"探索設定: {description}", self._engine_context)
         self._thread = QThread(self)
         self._worker = AIWorker(
             side=self.side,
             engine_path=self.engine_path,
             closing_requested=self._closing,
         )
+        if self._debug_inbox is not None:
+            self._worker.set_debug_log(self._debug_inbox, self._engine_context, legacy=legacy)
         self._worker.moveToThread(self._thread)
 
         self._thread.started.connect(self._worker.start)
         self._search_requested.connect(self._worker.search)
         self._shutdown_requested.connect(self._worker.shutdown)
 
-        self._worker.debug_log.connect(self._on_debug_log)
+        if legacy:
+            self._worker.debug_log.connect(self._on_debug_log)
         self._worker.identity_ready.connect(self._on_identity_ready)
         self._worker.ready.connect(self._on_ready)
         self._worker.move_ready.connect(self._on_move_ready)

@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (
 )
 
 from source.debug_log import (
-    PHASE_LABELS, DebugLogBook, DebugLogInbox, DebugLogLimits, LogContext, LogEntry, LogKind, LogLoss, LogSeat, TurnKey,
-    TurnLogState,
+    PAUSE_EVENT_LABELS, PHASE_LABELS, DebugLogBook, DebugLogInbox, DebugLogLimits, LogContext, LogEntry, LogKind,
+    LogLoss, LogSeat, SearchLog, TurnKey, TurnLogState,
 )
 from source.debug_log_export import (
     ExportFormat, ExportScope, ExportSelection, LogExportCancelled, LogExportError, capture_export, export_destination,
@@ -37,6 +37,20 @@ _TURN_MESSAGES = {
     TurnLogState.EVICTED: "この探索のログは保持上限により削除されました。",
     TurnLogState.UNKNOWN: "対応する探索を確認できません。",
 }
+
+
+def _search_label(group: SearchLog) -> str:
+    labels = [f"探索 {group.context.search_id}"]
+    if group.restarted:
+        labels.append(PAUSE_EVENT_LABELS[LogKind.SEARCH_RESTARTED])
+    if (group.latest_boundary is LogKind.PAUSE_FAILED
+            or (group.latest_boundary is LogKind.ERROR and group.cancelled_for_pause)):
+        labels.append(PAUSE_EVENT_LABELS[LogKind.PAUSE_FAILED])
+    elif group.latest_boundary is LogKind.ERROR:
+        labels.append("異常")
+    elif group.cancelled_for_pause:
+        labels.append(PAUSE_EVENT_LABELS[LogKind.SEARCH_CANCELLED_FOR_PAUSE])
+    return " ／ ".join(labels)
 
 
 class _CatalogSelector(QComboBox):
@@ -185,6 +199,8 @@ class DebugWindow(QWidget):
         self.target_combo.currentIndexChanged.connect(self._change_target)
         self.first_pane.page_requested.connect(lambda delta: self._change_page(self.first_pane, delta))
         self.second_pane.page_requested.connect(lambda delta: self._change_page(self.second_pane, delta))
+        self.first_pane.search_combo.currentIndexChanged.connect(lambda: self._change_search(self.first_pane))
+        self.second_pane.search_combo.currentIndexChanged.connect(lambda: self._change_search(self.second_pane))
         self.splitter.splitterMoved.connect(self._save_split_ratio)
         for toggle, key in ((self.follow, "follow"), (self.wrap, "wrap"), (self.details, "details"), (self.sync, "sync")):
             toggle.toggled.connect(lambda value, name=key: write_preference(self._settings, name, value))
@@ -283,11 +299,14 @@ class DebugWindow(QWidget):
             ("システムログのみ（全保持範囲）", ExportSelection(ExportScope.SEAT, seat=LogSeat.SYSTEM)),
         ]
         searches = {}
-        for turn in turns:
-            _, groups = self.journal.turn_logs(turn)
+        for pane in panes:
+            if pane.turn is None or pane.page_token is None:
+                continue
+            displayed_key = pane.page_token[0]
+            _, groups = self.journal.turn_logs(pane.turn)
             for group in groups:
-                if group.rows and (key := group.context.search_key) is not None:
-                    searches[key] = group.context
+                if group.rows and group.context.search_key == displayed_key:
+                    searches[displayed_key] = group.context
         if not searches:
             choices.append(("選択中の探索（保存できる探索なし）", None))
         for key, context in searches.items():
@@ -609,7 +628,10 @@ class DebugWindow(QWidget):
         for pane in panes:
             if len(panes) == 2 and not self.sync.isChecked() and pane.seat != target:
                 continue
-            pane.turn = TurnKey(*match, generation, phase, pane.seat or target, self.round_spin.value())
+            turn = TurnKey(*match, generation, phase, pane.seat or target, self.round_spin.value())
+            if pane.turn != turn:
+                pane.set_search_choices([])
+            pane.turn = turn
             pane.cutoff = None
             pane.page = 0
             pane.page_token = None
@@ -622,6 +644,11 @@ class DebugWindow(QWidget):
             pane.page = max(0, pane.page + delta)
             self._render_turn(pane)
             self._update_status()
+
+    def _change_search(self, pane: DebugLogPane) -> None:
+        pane.page = 0
+        self._render_turn(pane)
+        self._update_status()
 
     def _follow_changed(self) -> None:
         if self.follow.isChecked():
@@ -673,7 +700,8 @@ class DebugWindow(QWidget):
             evicted = retention_changed and pane.has_evicted_rows(self.journal.is_retained)
             if (turn := pane.turn) is not None:
                 related = any(entry.context.turn_key == turn for entry in batch)
-                if force or evicted or related or (pane.page_token is None and any(
+                choices_may_be_evicted = retention_changed and pane.search_combo.count() > 0
+                if force or evicted or related or choices_may_be_evicted or (pane.page_token is None and any(
                     (entry.context.series_id, entry.context.match_id) == (turn.series_id, turn.match_id)
                     for entry in batch
                 )):
@@ -727,14 +755,8 @@ class DebugWindow(QWidget):
         if self.history_combo.count() > 2 and turn.undo_generation is not None:
             location += f" ／ 待った世代 {turn.undo_generation}"
         state, groups = self.journal.turn_logs(turn)
-        if len(groups) > 1 and state is TurnLogState.AVAILABLE:
-            ids = "、".join(str(group.context.search_id) for group in groups[:8])
-            suffix = " ほか" if len(groups) > 8 else ""
-            pane.release_document()
-            pane.set_page_controls(1)
-            pane.note.setText(f"{location}　対応する探索が複数あります（探索 {ids}{suffix}）。")
-            return
         if state is not TurnLogState.AVAILABLE:
+            pane.set_search_choices([])
             pane.release_document()
             pane.set_page_controls(1)
             message = _TURN_MESSAGES[state]
@@ -742,7 +764,18 @@ class DebugWindow(QWidget):
                 message = "選択していた探索ログは現在の保持範囲にありません。"
             pane.note.setText(f"{location}　{message}")
             return
-        group, = groups
+        retained = {group.context.search_key: group for group in groups if group.rows}
+        if len(retained) > 1 or pane.search_combo.count():
+            pane.set_search_choices([(_search_label(group), key) for key, group in retained.items()])
+            group = retained.get(pane.search_combo.currentData())
+            if group is None:
+                pane.release_document()
+                pane.set_page_controls(1)
+                prompt = "対応する探索が複数あります。" if len(retained) > 1 else "保持中の探索があります。"
+                pane.note.setText(f"{location}　{prompt} 本文を表示する探索を選んでください。")
+                return
+        else:
+            group, = retained.values()
         search_key = group.context.search_key
         entries = sorted((entry for entry in self.journal.entries() if entry.context.search_key == search_key),
                          key=lambda entry: (entry.monotonic_ns, entry.sequence))

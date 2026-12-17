@@ -90,7 +90,8 @@ def effective_search_settings(clock: MatchClock | None, settings: SearchSettings
 
 
 def build_search_limits(
-    clock: MatchClock | None, side: Side, settings: SearchSettings | None = None,
+    clock: MatchClock | None, side: Side, settings: SearchSettings | None = None, *,
+    elapsed_ms: int = 0,
 ) -> tuple[str, int, str | None]:
     """GUIスレッドで go、応答待ち時間、暫定切り替えの理由を確定する。"""
     implicit = settings is None
@@ -108,6 +109,7 @@ def build_search_limits(
     budget = clock.turn_budget_ms(side) if clock is not None else None
     if clock is None or budget is None:
         return FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS, None
+    budget = max(0, budget - elapsed_ms)
 
     if budget == 0 and not clock.lose_on_time:
         return (
@@ -120,11 +122,16 @@ def build_search_limits(
     if clock.time_mode == "byoyomi":
         return f"go btime 0 wtime 0 byoyomi {budget}", timeout_ms, None
 
-    balances = f"go btime {clock.remaining_ms['black']} wtime {clock.remaining_ms['white']}"
+    balances = clock.snapshot_remaining()
     if clock.time_mode == "increment":
+        increments = clock.increment_ms.copy()
+        increments[side] = min(increments[side], budget)
+        balances[side] = budget - increments[side]
         return (
-            f"{balances} binc {clock.increment_ms['black']} winc {clock.increment_ms['white']}",
+            f"go btime {balances['black']} wtime {balances['white']} "
+            f"binc {increments['black']} winc {increments['white']}",
             timeout_ms,
             None,
         )
-    return f"{balances} byoyomi 0", timeout_ms, None
+    balances[side] = budget
+    return f"go btime {balances['black']} wtime {balances['white']} byoyomi 0", timeout_ms, None

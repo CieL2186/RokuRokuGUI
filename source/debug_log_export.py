@@ -10,7 +10,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import time_ns
 
-from source.debug_log import PHASE_LABELS, DebugLogBook, DebugLogInbox, LogContext, LogEngine, LogEntry, LogKind, LogSeat, MiB
+from source.debug_log import (
+    PAUSE_EVENT_LABELS, PHASE_LABELS, DebugLogBook, DebugLogInbox, LogContext, LogEngine, LogEntry, LogKind, LogSeat, MiB,
+)
 from source.kifu.file_identity import OverwriteTarget, inspect_target
 
 
@@ -26,6 +28,7 @@ _EVENTS = {
     LogKind.TURN: "AI手番開始", LogKind.SEARCH: "探索開始", LogKind.ACCEPTED: "合法受理",
     LogKind.WAITING: "着手反映待機", LogKind.COMMITTED: "着手確定", LogKind.CANCELLED: "取消",
     LogKind.ERROR: "異常", LogKind.OVERSIZED: "受信行の上限超過", LogKind.ENDED: "終了",
+    **PAUSE_EVENT_LABELS,
 }
 LOSS_LABELS = {
     "waiting": "取り込み待ち超過", "retention": "保持上限による削除", "index": "探索索引の削除・未登録",

@@ -3,11 +3,11 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from source.debug_log import PHASE_LABELS, LogContext, LogEntry, LogKind, LogSeat, TurnKey
+from source.debug_log import PAUSE_EVENT_LABELS, PHASE_LABELS, LogContext, LogEntry, LogKind, LogSeat, TurnKey
 
 
 SEAT_LABELS = {LogSeat.BLACK: "先手", LogSeat.WHITE: "後手", LogSeat.SYSTEM: "システム"}
@@ -18,6 +18,7 @@ _EVENT_LABELS = {
     LogKind.COMMITTED: "着手確定",
     LogKind.CANCELLED: "取消",
     LogKind.ERROR: "異常",
+    **PAUSE_EVENT_LABELS,
 }
 
 
@@ -82,10 +83,16 @@ class DebugLogPane(QWidget):
         self.note = QLabel()
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         self.note.setWordWrap(True)
+        self.search_combo = QComboBox()
+        self.search_combo.setAccessibleName("本文を表示する探索")
+        self.search_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.search_combo.setMinimumContentsLength(16)
+        self.search_combo.hide()
         self.previous_page = QPushButton("前のページ")
         self.next_page = QPushButton("次のページ")
         head = QHBoxLayout()
         head.addWidget(self.title, 1)
+        head.addWidget(self.search_combo, 1)
         head.addWidget(self.previous_page)
         head.addWidget(self.next_page)
         self.set_page_controls(1)
@@ -126,7 +133,21 @@ class DebugLogPane(QWidget):
         self.page = 0
         self.page_token = None
         self.search_seen = False
+        self.set_search_choices([])
         self._saved_scroll = None
+
+    def set_search_choices(self, choices: list[tuple[str, tuple]]) -> None:
+        combo = self.search_combo
+        current = combo.currentData()
+        wanted = [("探索を選択…", None), *choices] if choices else []
+        if wanted != [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]:
+            with QSignalBlocker(combo):
+                combo.clear()
+                for text, key in wanted:
+                    combo.addItem(text, key)
+                combo.setCurrentIndex(max(0, combo.findData(current)))
+        combo.setVisible(bool(choices))
+        combo.setToolTip(combo.currentText())
 
     def configure(self, seat: LogSeat | None, wrap: bool) -> None:
         self.seat = seat
@@ -258,5 +279,5 @@ class DebugLogPane(QWidget):
         side = f"[{SEAT_LABELS[entry.context.seat]}] " if self.seat is None else ""
         direction = f"{entry.direction.value} " if entry.direction.value else ""
         event = _EVENT_LABELS.get(entry.kind)
-        text = f"{event} {entry.text}" if event else entry.text
+        text = f"{event} {entry.text}" if event and event != entry.text else entry.text
         return f"{side}{direction}{text}"

@@ -7,7 +7,7 @@ from time import monotonic_ns, perf_counter_ns, time_ns
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
-from source.controller.match_controller import SearchRequest
+from source.controller.match_controller import SearchRequest, SearchStop
 from source.debug_log import DebugLogInbox, LogContext, LogDirection, LogKind
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
 from source.engine.usi_parser import BestMoveKind, ResponseKind, USIIdentity, USIParser, USIResponse
@@ -54,6 +54,11 @@ class EngineSearch:
     go_command: str = FALLBACK_GO_COMMAND
     response_timeout_ms: int | None = None
     debug_context: LogContext | None = None
+    cancellation: Event | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        return self.cancellation is not None and self.cancellation.is_set()
 
 
 class AIWorker(QObject):
@@ -62,6 +67,7 @@ class AIWorker(QObject):
     move_ready = Signal(object, object)
     resigned = Signal(object)
     search_stopped = Signal(object)
+    pause_completed = Signal(object)
     search_rejected = Signal(object, str)
     info = Signal(object, str)
     error = Signal(object, str)
@@ -83,6 +89,8 @@ class AIWorker(QObject):
         self.arguments = arguments
         self.timeouts = timeouts
         self.state = EngineState.CREATED
+        self._last_completed_request: SearchRequest | None = None
+        self._pause_stop: SearchStop | None = None
         self._closing_requested = closing_requested
         self._active_search: EngineSearch | None = None
         self._resignation_reported = False
@@ -147,6 +155,9 @@ class AIWorker(QObject):
         if self.state != EngineState.READY or search.request.side != self.side:
             self.search_rejected.emit(search.request, f"探索を受け付けられません: {self.state.name}")
             return
+        if search.cancelled:
+            self._last_completed_request = search.request
+            return
 
         self._active_search = search
         self._resignation_reported = False
@@ -161,6 +172,9 @@ class AIWorker(QObject):
             self._transition(EngineState.READY)
             if self._records_debug and search.debug_context is not None:
                 self._debug_inbox.post(LogKind.CANCELLED, "go 送信前に探索を取り消しました。", search.debug_context)
+            return
+        if search.cancelled:
+            self._complete_search(search.request)
             return
         if not self._send(search.go_command):
             return
@@ -193,6 +207,33 @@ class AIWorker(QObject):
             return
         self._transition(EngineState.STOPPING)
         self._send("stop", timeout_ms=self.timeouts.stop_ms)
+
+    @Slot(object)
+    def pause_search(self, stop: SearchStop) -> None:
+        if self._closing or self._reported_failure or (
+            self._closing_requested is not None and self._closing_requested.is_set()
+        ):
+            return
+        if self.state == EngineState.READY and self._last_completed_request == stop.request:
+            self._complete_pause(stop)
+            return
+        if (self.state in (EngineState.SEARCHING, EngineState.STOPPING)
+                and self._active_search is not None and self._active_search.request == stop.request
+                and self._pause_stop is None):
+            self._pause_stop = stop
+            self.stop_search()
+
+    def _complete_search(self, request: SearchRequest) -> None:
+        self._last_completed_request = request
+        self._active_search = None
+        self._transition(EngineState.READY)
+
+    def _complete_pause(self, stop: SearchStop) -> None:
+        if (self._process is None or not self._process.is_running
+                or (self._closing_requested is not None and self._closing_requested.is_set())):
+            return
+        self._last_completed_request = None
+        self.pause_completed.emit(stop)
 
     @Slot()
     @Slot(object)
@@ -298,7 +339,8 @@ class AIWorker(QObject):
 
     def _on_bestmove(self, text: str) -> None:
         search = self._active_search
-        if self._deadline_ns is not None:
+        cancelling = self.state == EngineState.SEARCHING and search.cancelled
+        if self._deadline_ns is not None and not cancelling:
             now_ns = monotonic_ns()
             if now_ns >= self._deadline_ns:
                 if self.state == EngineState.STOPPING:
@@ -313,16 +355,24 @@ class AIWorker(QObject):
             return
 
         if self.state == EngineState.STOPPING:
-            self._active_search = None
+            stop, self._pause_stop = self._pause_stop, None
             if self._reported_failure and not self._closing:
                 # stop の絶対期限とタイマーを引き継いで GUI の裁定を待つ。
+                self._active_search = None
                 self.state = EngineState.AWAITING_SHUTDOWN
                 return
-            self._transition(EngineState.READY)
+            self._complete_search(search.request)
             if self._closing:
                 self._quit()
+            elif stop is not None:
+                self._complete_pause(stop)
             else:
                 self.search_stopped.emit(search.request)
+            return
+
+        if cancelling:
+            # The reply arrived before the queued stop request. The request can now acknowledge READY.
+            self._complete_search(search.request)
             return
 
         response = USIParser.parse_bestmove(text)
@@ -333,8 +383,7 @@ class AIWorker(QObject):
             self._fail(f"Invalid bestmove response: {text}")
             return
 
-        self._active_search = None
-        self._transition(EngineState.READY)
+        self._complete_search(search.request)
         if response.kind == BestMoveKind.RESIGN:
             self._resignation_reported = True
             self.resigned.emit(search.request)
@@ -365,7 +414,10 @@ class AIWorker(QObject):
                 self._arm_deadline(remaining_ns)
                 return
             if self.state == EngineState.SEARCHING:
-                self._search_timed_out()
+                if self._active_search.cancelled:
+                    self.stop_search()
+                else:
+                    self._search_timed_out()
             elif self.state in (EngineState.STOPPING, EngineState.AWAITING_SHUTDOWN):
                 self._expire_recovery()
             elif self.state == EngineState.QUITTING:
@@ -472,6 +524,7 @@ class AIWorker(QObject):
             return
         self._transition(EngineState.FINISHED)
         self._active_search = None
+        self._pause_stop = None
         self.finished.emit()
         if self._records_debug and self._debug_context is not None:
             self._debug_inbox.post(LogKind.ENDED, "エンジン終了", self._debug_context)

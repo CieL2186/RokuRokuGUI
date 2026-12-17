@@ -14,13 +14,13 @@ from source.core import rules
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_controller import (
-    EndReason, GameState, HumanTurn, MatchController, MatchResult, SearchRequest, validate_ai_move_min_ms,
+    EndReason, GameState, HumanTurn, MatchController, MatchResult, SearchRequest, SearchStop, validate_ai_move_min_ms,
 )
 from source.controller.match_clock import MatchClock
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.game_result import GameResult, InterruptionOrigin
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
-from source.debug_log import DebugLogInbox, LogContext, LogEngine, LogKind, LogSeat
+from source.debug_log import PAUSE_EVENT_LABELS, DebugLogInbox, LogContext, LogEngine, LogKind, LogSeat
 from source.engine.ai_worker import AIWorker, EngineSearch
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
@@ -158,6 +158,8 @@ class GameController:
             return "対局状態の更新完了後に棋譜を閲覧してください。"
         if self._pending_rematch is not None or self._scheduled_rematch is not None:
             return "指し直しの処理中は棋譜を閲覧できません。"
+        if match.is_paused:
+            return "対局の終了後に棋譜を閲覧してください。"
         if match.has_active_search or match.state == GameState.WAIT_AI_MOVE or (clock is not None and (
             clock.current_side is not None or clock.turn_started_at is not None
         )):
@@ -436,6 +438,7 @@ class GameController:
         for player in players:
             player.ready.connect(self._on_engine_ready)
             player.failed.connect(self._on_engine_failure)
+            player.pause_completed.connect(self._on_engine_pause_completed)
             player.idle.connect(self._on_engine_idle)
         for player in players:
             if self._structured_log is not None:
@@ -461,10 +464,22 @@ class GameController:
         if (self._engines.get(player.side) is not player or player.engine_match_id != match.match_id
                 or match.is_ended()):
             return
+        stop = match.stopping_search
+        if stop is not None and stop.request.side == player.side and request in (None, stop.request):
+            self._record_ai_event(stop.request, LogKind.PAUSE_FAILED, message)
+        elif request is None and match.is_paused:
+            self._record_system(f"{self._side_text(player.side)}のエンジン異常: {message}", kind=LogKind.ERROR)
         if request is None:
             match.engine_failed(player.side, message)
         else:
             match.submit_ai_error(request, message)
+
+    def _on_engine_pause_completed(self, player: AIPlayer, stop: SearchStop) -> None:
+        match = self.match_controller
+        if (not self._closing and self._engines.get(stop.request.side) is player
+                and player.engine_match_id == stop.request.match_id == match.match_id):
+            if match.complete_pause(stop):
+                self._record_ai_event(stop.request, LogKind.PAUSE_COMPLETED, "エンジンの停止を確認しました。")
 
     def _schedule_ai_move(self, delay_ms: int, on_due: Callable[[], None]) -> Callable[[], None]:
         if self._ai_move_timer is None:
@@ -638,6 +653,40 @@ class GameController:
         elif self.can_interrupt_match():
             self.match_controller.interrupt("対局を中断しました。")
 
+    def _can_change_pause_state(self) -> bool:
+        return not (self._replay_active or self._closing or self._switching_match or self._after_reap is not None)
+
+    def can_pause_match(self) -> bool:
+        return self._can_change_pause_state() and self.match_controller.can_pause()
+
+    def can_resume_match(self) -> bool:
+        match = self.match_controller
+        return self._can_change_pause_state() and not match.capture_busy and match.state == GameState.PAUSED
+
+    def pause_match(self) -> bool:
+        match = self.match_controller
+        if not self.can_pause_match():
+            return False
+        self._record_system("一時停止要求", kind=LogKind.PAUSE_REQUESTED)
+        if not match.pause():
+            return False
+        self.clear_human_selection()
+        if (stop := match.stopping_search) is not None:
+            self._engines[stop.request.side].pause_search(stop)
+        elif match.state is GameState.PAUSED:
+            self._record_system("停止完了", kind=LogKind.PAUSE_COMPLETED)
+        return True
+
+    def resume_match(self) -> bool:
+        if not self.can_resume_match():
+            return False
+        self._record_system("再開要求", kind=LogKind.RESUME_REQUESTED)
+        match = self.match_controller
+        resumed = match.resume()
+        if resumed and not match.is_ended():
+            self._record_system("再開完了", kind=LogKind.RESUME_COMPLETED)
+        return resumed
+
     def handle_square_clicked(self, square: str) -> None:
         if self._replay_active or self.match_controller.state != GameState.WAIT_HUMAN:
             return
@@ -676,7 +725,7 @@ class GameController:
         player.handle_promotion_choice(promote)
 
     def cancel_promotion_choice(self) -> None:
-        if self._replay_active:
+        if self._replay_active or self.match_controller.state != GameState.WAIT_HUMAN:
             return
         player = self.match_controller.current_player()
 
@@ -688,7 +737,8 @@ class GameController:
     def _undo_transition_in_progress(self) -> bool:
         match = self.match_controller
         return (self._replay_active or self._closing or self._after_reap is not None
-                or self._switching_match or match.capture_busy or match.state == GameState.PREPARING)
+                or self._switching_match or match.capture_busy or match.state == GameState.PREPARING
+                or match.is_paused)
 
     def terminal_undo_unavailable(self) -> str | None:
         if not self.match_controller.is_ended() or self._undo_transition_in_progress():
@@ -1175,7 +1225,9 @@ class AIPlayer(QObject):
     idle = Signal(object)
     ready = Signal(object)
     failed = Signal(object, object, str)
+    pause_completed = Signal(object, object)
     _search_requested = Signal(object)
+    _pause_requested = Signal(object)
     _shutdown_requested = Signal(object)
 
     def __init__(
@@ -1198,6 +1250,7 @@ class AIPlayer(QObject):
         self._reaper: QTimer | None = None
         # キュー済みの探索も、終了依頼を受けた時点から抑止する。
         self._closing = Event()
+        self._submitted_search: tuple[SearchRequest, Event] | None = None
         self.engine_match_id: int | None = None
         self._engine_identity: USIIdentity | None = None
         self._debug_inbox: DebugLogInbox | None = None
@@ -1244,6 +1297,9 @@ class AIPlayer(QObject):
 
     def record_search_event(self, request: SearchRequest, kind: LogKind, value: Move | str) -> None:
         context = self._search_context
+        if (context is None and kind in PAUSE_EVENT_LABELS and self._submitted_search is not None
+                and self._submitted_search[0] == request):
+            context = self._capture_search_context(request)
         if (context is not None and context.search_id == request.search_id
                 and context.match_id == request.match_id and context.seat.value == request.side):
             self._debug_inbox.post(kind, value.to_usi() if isinstance(value, Move) else value, context)
@@ -1256,19 +1312,30 @@ class AIPlayer(QObject):
         self._search_context = self._capture_search_context(request)
         self.record_search_event(request, LogKind.TURN, "AI手番開始")
         position_command = self.match_controller.get_position_command()
+        clock = self.match_controller.match_clock
         go_command, timeout_ms, fallback_reason = build_search_limits(
-            self.match_controller.match_clock, request.side, self.search_settings,
+            clock, request.side, self.search_settings,
+            elapsed_ms=clock.elapsed_ms() if clock is not None and clock.turn_resumed else 0,
         )
         if self.match_controller.check_timeout():
             return
         if fallback_reason is not None:
-            if self._debug_inbox is None or self.debug_log_callback is not None:
-                self._on_debug_log(f"[{self.side}] {fallback_reason}")
             self.record_search_event(request, LogKind.SYSTEM, fallback_reason)
+        cancellation = Event()
+        self._submitted_search = request, cancellation
         self._search_requested.emit(EngineSearch(
             request, position_command, go_command=go_command, response_timeout_ms=timeout_ms,
-            debug_context=self._search_context,
+            debug_context=self._search_context, cancellation=cancellation,
         ))
+        if fallback_reason is not None and (self._debug_inbox is None or self.debug_log_callback is not None):
+            self._on_debug_log(f"[{self.side}] {fallback_reason}")
+
+    def pause_search(self, stop: SearchStop) -> None:
+        if self._closing.is_set():
+            return
+        if self._submitted_search is not None and self._submitted_search[0] == stop.request:
+            self._submitted_search[1].set()
+        self._pause_requested.emit(stop)
 
     def start_engine(self) -> None:
         if self.is_busy or self._closing.is_set():
@@ -1301,6 +1368,7 @@ class AIPlayer(QObject):
 
         self._thread.started.connect(self._worker.start)
         self._search_requested.connect(self._worker.search)
+        self._pause_requested.connect(self._worker.pause_search)
         self._shutdown_requested.connect(self._worker.shutdown)
 
         if legacy:
@@ -1309,6 +1377,7 @@ class AIPlayer(QObject):
         self._worker.ready.connect(self._on_ready)
         self._worker.move_ready.connect(self._on_move_ready)
         self._worker.resigned.connect(self._on_resigned)
+        self._worker.pause_completed.connect(self._on_pause_completed)
         self._worker.error.connect(self._on_error)
         self._worker.search_rejected.connect(self._on_error)
 
@@ -1352,6 +1421,7 @@ class AIPlayer(QObject):
         self._worker = None
         self._thread = None
         self._reaper = None
+        self._submitted_search = None
         self.idle.emit(self)
 
     @Slot(str)
@@ -1385,6 +1455,11 @@ class AIPlayer(QObject):
     def _on_resigned(self, request: SearchRequest) -> None:
         if not self._closing.is_set() and self.match_controller is not None:
             self.match_controller.submit_ai_resignation(request)
+
+    @Slot(object)
+    def _on_pause_completed(self, stop: SearchStop) -> None:
+        if not self._closing.is_set():
+            self.pause_completed.emit(self, stop)
 
     @Slot(object, str)
     def _on_error(self, request: SearchRequest | None, message: str) -> None:

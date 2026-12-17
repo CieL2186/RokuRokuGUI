@@ -43,7 +43,8 @@ from source.core.move import Move
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
 from source.kifu.ki2_reader import Ki2LoadResult
 from source.kifu.autosave import AutosaveSettings
-from source.kifu.live_record import CapturedGameRecord
+from source.kifu.live_record import CapturedGameRecord, CapturedPlacementRecord
+from source.kifu.placement_file import PlacementLoadResult
 from source.kifu.replay import PreparedReplay, ReplayCancelled, ReplaySession, ReplaySource
 
 
@@ -516,7 +517,7 @@ class MainWindow(QMainWindow):
         if not result.autosave_enabled:
             text = "無効"
         elif not result.autosave_eligible:
-            text = "保存対象外"
+            text = f"保存対象外（{result.autosave_exclusion}）"
         else:
             text = _AUTOSAVE_TEXT.get(save_state, "状態を確認できません")
         dialog.set_autosave_status(text, can_open_details=available, failed=save_state is AutoSaveState.FAILED)
@@ -615,12 +616,12 @@ class MainWindow(QMainWindow):
         if reason is not None:
             return self._reject_replay_request(reason)
         try:
-            source = self.controller.capture_game_record()
+            source = self.controller.capture_match_record()
         except Ki2SaveError as exc:
             return self._reject_replay_request(str(exc))
         return self._prepare_replay(source)
 
-    def request_replay(self, source: Ki2LoadResult) -> bool:
+    def request_replay(self, source: Ki2LoadResult | PlacementLoadResult) -> bool:
         if self.file_actions._file_unavailable() is not None:
             return False
         return self._prepare_replay(source)
@@ -631,7 +632,7 @@ class MainWindow(QMainWindow):
         return self._prepare_replay(path)
 
     def _prepare_replay(self, source: ReplaySource | Path) -> bool:
-        current_match = isinstance(source, CapturedGameRecord)
+        current_match = isinstance(source, (CapturedGameRecord, CapturedPlacementRecord))
         reason = self._replay_unavailable(current_match=current_match)
         identity = self.controller.replay_identity
         if (current_match and reason is None
@@ -735,8 +736,8 @@ class MainWindow(QMainWindow):
             elif not isinstance(error, ReplayCancelled):
                 self._show_replay_notice(f"棋譜を準備できませんでした。\n{error}")
         elif prepared is not None:
-            self._enter_replay(ReplaySession(prepared, prepared.record.plies if request.current_match else 0))
-            if request.path is not None and isinstance(prepared.source, Ki2LoadResult):
+            self._enter_replay(ReplaySession(prepared, prepared.total_plies if request.current_match else 0))
+            if request.path is not None and isinstance(prepared.source, (Ki2LoadResult, PlacementLoadResult)):
                 self.file_actions.opened(prepared.source, request.path)
         self._update_match_actions()
 

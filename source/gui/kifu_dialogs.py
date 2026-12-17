@@ -10,12 +10,13 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from source.kifu.ki2_writer import Ki2OutputFormat
+from source.kifu.ki2_writer import Ki2OutputFormat, PlacementOutputFormat, SaveFormat
 
 
 _FORMAT_FILTERS = {
     Ki2OutputFormat.ENRICHED: "追加情報付きKI2 (*.ki2 *.KI2)",
     Ki2OutputFormat.BASIC: "基本KI2 (*.ki2 *.KI2)",
+    PlacementOutputFormat.JSON: "配置棋譜 (*.rrkifu *.RRKIFU)",
 }
 _INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -23,20 +24,20 @@ _INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 @dataclass(frozen=True, slots=True)
 class SaveChoice:
     path: str
-    format: Ki2OutputFormat
+    format: SaveFormat
 
 
-def save_destination(raw_path: str) -> Path:
+def save_destination(raw_path: str, mode: SaveFormat = Ki2OutputFormat.ENRICHED) -> Path:
     path = Path(raw_path)
     name = path.name
     if (not name or raw_path.endswith(("/", "\\")) or name.endswith((".", " "))
-            or name.casefold() == ".ki2" or _INVALID_NAME.search(name)
+            or name.casefold() == mode.suffix or _INVALID_NAME.search(name)
             or PureWindowsPath(name).is_reserved()):
         raise ValueError("Windowsで使用できるファイル名を指定してください。")
-    if path.suffix and path.suffix.casefold() != ".ki2":
-        raise ValueError("拡張子は .ki2 を指定してください。")
+    if path.suffix and path.suffix.casefold() != mode.suffix:
+        raise ValueError(f"拡張子は {mode.suffix} を指定してください。")
     if not path.suffix:
-        path = path.with_name(name + ".ki2")
+        path = path.with_name(name + mode.suffix)
     if len(path.name.encode("utf-16-le")) > 510:
         raise ValueError("ファイル名が長すぎます。")
     return path.absolute()
@@ -49,7 +50,9 @@ def filename_part(value: str, fallback: str, max_units: int) -> str:
     return clean.rstrip(" .") or fallback
 
 
-def suggested_filename(started_at: datetime | None, *names: str | None, source: Path | None = None) -> str:
+def suggested_filename(
+    started_at: datetime | None, *names: str | None, source: Path | None = None, suffix: str = ".ki2",
+) -> str:
     if source is not None:
         stem, ending = source.stem, "-copy"
     else:
@@ -59,7 +62,7 @@ def suggested_filename(started_at: datetime | None, *names: str | None, source: 
     stem = filename_part(stem, "66棋譜", 90)
     if PureWindowsPath(stem + ending).is_reserved():
         stem = "_" + stem
-    return stem + ending + ".ki2"
+    return stem + ending + suffix
 
 
 class KifuDialogs:
@@ -89,7 +92,8 @@ class KifuDialogs:
     def choose_open(self) -> Path | None:
         dialog = self._file_dialog("棋譜を開く", self.directory("open"))
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
-        dialog.setNameFilter("KI2棋譜 (*.ki2 *.KI2)")
+        dialog.setNameFilters(["棋譜 (*.ki2 *.KI2 *.rrkifu *.RRKIFU)",
+                               "KI2棋譜 (*.ki2 *.KI2)", _FORMAT_FILTERS[PlacementOutputFormat.JSON]])
         try:
             return Path(dialog.selectedFiles()[0]).absolute() if dialog.exec() else None
         finally:
@@ -104,13 +108,16 @@ class KifuDialogs:
         finally:
             dialog.deleteLater()
 
-    def choose_save(self, name: str, *, basic_only: bool = False) -> SaveChoice | None:
+    def choose_save(self, name: str, *, basic_only: bool = False, placement_only: bool = False) -> SaveChoice | None:
         dialog = self._file_dialog("棋譜を保存", self.directory("save"))
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
         dialog.setOption(QFileDialog.Option.DontConfirmOverwrite)
         dialog.setDefaultSuffix("")
-        formats = (Ki2OutputFormat.BASIC,) if basic_only else tuple(_FORMAT_FILTERS)
+        if placement_only:
+            formats = (PlacementOutputFormat.JSON,)
+        else:
+            formats = (Ki2OutputFormat.BASIC,) if basic_only else tuple(Ki2OutputFormat)
         dialog.setNameFilters([_FORMAT_FILTERS[mode] for mode in formats])
         dialog.selectNameFilter(_FORMAT_FILTERS[formats[0]])
         dialog.selectFile(name)

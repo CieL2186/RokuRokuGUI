@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
@@ -14,6 +14,8 @@ class MoveListWidget(QListWidget):
         super().__init__(parent)
 
         self._follow_selection_on_resize = follow_selection_on_resize
+        self._replay_ply_by_row: tuple[int | None, ...] = ()
+        self._replay_row_by_ply: tuple[int, ...] = ()
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
 
@@ -45,15 +47,49 @@ class MoveListWidget(QListWidget):
         if item is not None:
             self.scrollToItem(item)
 
-    def set_replay_moves(self, labels: tuple[str, ...]) -> None:
+    def set_replay_moves(
+        self, labels: tuple[str, ...], *, placement_plies: int | None = None, has_battle: bool = True,
+    ) -> None:
+        rows: list[tuple[int | None, str]] = []
+        battle_offset = placement_plies or 0
+        if placement_plies is None:
+            rows.append((0, "0. 初期局面"))
+        else:
+            rows.extend(((None, "配置フェーズ"), (0, "0. 配置開始前")))
+            rows.extend((ply, f"{ply}. {label}") for ply, label in enumerate(labels[:placement_plies], 1))
+            if has_battle:
+                rows.append((None, "対局フェーズ"))
+        rows.extend((battle_offset + ply, f"{ply}. {label}")
+                    for ply, label in enumerate(labels[battle_offset:], 1))
         with QSignalBlocker(self):
             self.clear()
-            self.addItems(["0. 初期局面", *(f"{ply}. {label}" for ply, label in enumerate(labels, 1))])
+            self._replay_ply_by_row = tuple(ply for ply, _ in rows)
+            self._replay_row_by_ply = tuple(row for row, (ply, _) in enumerate(rows) if ply is not None)
+            self.addItems([label for _, label in rows])
+            for row, (ply, _) in enumerate(rows):
+                if ply is None:
+                    item = self.item(row)
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+
+    def replay_ply_at(self, row: int) -> int | None:
+        return self._replay_ply_by_row[row] if 0 <= row < len(self._replay_ply_by_row) else None
 
     def select_replay_ply(self, ply: int) -> None:
+        if not 0 <= ply < len(self._replay_row_by_ply):
+            return
+        row = self._replay_row_by_ply[ply]
         with QSignalBlocker(self):
-            self.setCurrentRow(ply)
-            self.scrollToItem(self.item(ply))
+            self.setCurrentRow(row)
+            self.scrollToItem(self.item(row))
+
+    def clear_replay_moves(self) -> None:
+        self._replay_ply_by_row = ()
+        self._replay_row_by_ply = ()
+        with QSignalBlocker(self):
+            self.clear()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

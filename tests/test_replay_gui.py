@@ -18,6 +18,7 @@ from qt_test_support import run_events_for
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult, SearchRequest
 from source.core.move import Move
+from source.core.position import Position
 from source.engine.ai_worker import AIWorker, EngineTimeouts
 from source.gui.main_window import MainWindow
 from source.kifu.ki2_diagnostics import Ki2SaveError, Ki2SaveErrorKind
@@ -154,16 +155,16 @@ class ReplayGuiTest(unittest.TestCase):
         self.assertEqual(len(self.match.position.move_history), 1)
 
     def test_incomplete_ended_match_rejects_current_and_allows_loaded(self):
-        self.controller.new_game_from_settings(CLOCK)
+        self.controller._request_new_game(CLOCK, Position())
         self.controller.interrupt_match()
         self.assertFalse(self.window.request_current_replay())
-        self.assertIn("配置が完了していない", self.window.replay_notice_label.text())
+        self.assertIn("配置手順を取得できない", self.window.replay_notice_label.text())
         self.open_loaded()
 
     def test_capture_busy_is_reported_and_zero_ply_current_is_supported(self):
         self.end_match(moves=False)
         error = Ki2SaveError(Ki2SaveErrorKind.CAPTURE_BUSY, "capture", "局面取得を待ってください。")
-        with patch.object(self.controller, "capture_game_record", side_effect=error):
+        with patch.object(self.controller, "capture_match_record", side_effect=error):
             self.assertFalse(self.window.request_current_replay())
         self.assertIn("局面取得を待って", self.window.replay_notice_label.text())
         self.assertTrue(self.window.request_current_replay())
@@ -207,6 +208,9 @@ class ReplayGuiTest(unittest.TestCase):
         self.assertTrue(self.window.request_current_replay())
         self.wait(lambda: self.window.replay_source() is not None)
         self.assertEqual(self.window.replay_source().record.plies, 0)
+        self.assertEqual(self.window._replay.ply, 12)
+        self.assertEqual(self.window.board_widget.last_move_squares, ("1a",))
+        self.window.seek_replay(0)
         self.assertEqual(self.window.board_widget.last_move_squares, ())
         self.window.leave_replay()
         self.assertEqual(self.window.board_widget.last_move_squares, ("1a",))

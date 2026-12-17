@@ -26,6 +26,7 @@ from source.gui.main_window import MainWindow
 from source.kifu.autosave import AutosaveSettings
 from source.kifu.ki2_reader import load_ki2, parse_ki2
 from source.kifu.ki2_writer import Ki2OutputFormat
+from source.kifu.placement_file import load_placement_file
 from test_impasse import contested_position
 from test_ki2_reader import standard_document
 
@@ -85,9 +86,12 @@ class GameResultIntegrationTest(unittest.TestCase):
         self.start(battle=False, autosave=AutosaveSettings(True, self.root))
         self.resign()
         dialog = self.popup()
-        self.assertFalse(dialog.replay_button.isEnabled() or dialog.undo_button.isEnabled())
-        self.assertIn("配置が完了していない", dialog.replay_unavailable_label.text())
-        self.assertIn("保存対象外", dialog.autosave_label.text())
+        self.assertTrue(dialog.replay_button.isEnabled())
+        self.assertFalse(dialog.undo_button.isEnabled())
+        self.assertFalse(dialog.replay_unavailable_label.text())
+        self.wait(lambda: "保存済み" in dialog.autosave_label.text())
+        saved, = self.root.glob("*.rrkifu")
+        self.assertEqual(load_placement_file(saved).record.placement.plies, 0)
         self.start()
         self.resign()
         self.assertIs(self.popup(), dialog)

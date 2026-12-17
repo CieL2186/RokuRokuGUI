@@ -343,7 +343,7 @@ class Ki2ReaderTest(unittest.TestCase):
 
     def test_unknown_version_and_extras_are_preserved_without_applying_opaque_data(self):
         for version, restriction in ((1, ResaveRestriction.UNKNOWN_METADATA_EXTRAS),
-                                      (2, ResaveRestriction.UNKNOWN_METADATA_VERSION)):
+                                      (99, ResaveRestriction.UNKNOWN_METADATA_VERSION)):
             raw = metadata({"plies": 0, "result": {"state": "in_progress"}, "extras": {"未来": [0, False, ""]}},
                            version=version)
             loaded = parse_ki2(standard_document(metadata=raw))

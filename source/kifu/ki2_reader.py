@@ -14,7 +14,9 @@ from source.kifu.file_identity import FileVersion
 from source.kifu.ki2_diagnostics import (
     Ki2Annotation, Ki2ErrorKind, Ki2Location, Ki2ReadError, Ki2Warning, check_cancel,
 )
-from source.kifu.ki2_metadata import METADATA_VERSION, ParsedMetadata, ResaveRestriction, parse_metadata
+from source.kifu.ki2_metadata import (
+    METADATA_VERSION, PLACEMENT_METADATA_VERSION, ParsedMetadata, ResaveRestriction, parse_metadata,
+)
 from source.kifu.ki2_syntax import MAX_FILE_BYTES, ParsedKi2, parse_document, text_location
 from source.kifu.model import GameRecord, InitialPosition, RecordedEndReason, RecordedResult, RecordOutcome, RecordState
 from source.kifu.notation import (
@@ -66,9 +68,25 @@ def _file_size_error(source_name: str | None) -> Ki2ReadError:
 def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -> Ki2LoadResult:
     file = Path(path)
     name = file.name
+    data, file_source = read_kifu_file(file, ".ki2", MAX_FILE_BYTES, cancelled=cancelled)
+    try:
+        text = data.decode("cp932", errors="strict")
+    except UnicodeDecodeError as exc:
+        line_start = data.rfind(b"\n", 0, exc.start) + 1
+        column = len(data[line_start:exc.start].decode("cp932")) + 1
+        raise Ki2ReadError(Ki2ErrorKind.DECODE, "CP932として読み取れないバイトがあります。",
+                           source_name=name, location=Ki2Location(data.count(b"\n", 0, exc.start) + 1, column),
+                           byte_offset=exc.start) from exc
+    return replace(_parse(text, name, cancelled), file_source=file_source)
+
+
+def read_kifu_file(
+    file: Path, suffix: str, max_bytes: int, *, cancelled: Callable[[], bool] | None = None,
+) -> tuple[bytearray, Ki2FileSource]:
+    name = file.name
     check_cancel(cancelled, name)
-    if file.suffix.casefold() != ".ki2":
-        raise Ki2ReadError(Ki2ErrorKind.EXTENSION, "拡張子が .ki2 の棋譜を指定してください。", source_name=name)
+    if file.suffix.casefold() != suffix:
+        raise Ki2ReadError(Ki2ErrorKind.EXTENSION, f"拡張子が {suffix} の棋譜を指定してください。", source_name=name)
     if "\0" in str(file):
         raise Ki2ReadError(Ki2ErrorKind.IO, "棋譜のファイル名が不正です。", source_name=name)
     data = bytearray()
@@ -82,12 +100,12 @@ def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -
                 resolved_path = None
             version = FileVersion.from_stat(stat)
             while True:
-                chunk = stream.read(min(_READ_CHUNK_BYTES, MAX_FILE_BYTES + 1 - len(data)))
+                chunk = stream.read(min(_READ_CHUNK_BYTES, max_bytes + 1 - len(data)))
                 if not chunk:
                     break
                 data.extend(chunk)
-                if len(data) > MAX_FILE_BYTES:
-                    raise _file_size_error(name)
+                if len(data) > max_bytes:
+                    raise Ki2ReadError(Ki2ErrorKind.FILE_SIZE, f"棋譜は最大{max_bytes}バイトです。", source_name=name)
                 check_cancel(cancelled, name)
             stable = (version.size == len(data) and version == FileVersion.from_stat(os.fstat(stream.fileno())))
             file_source = Ki2FileSource(
@@ -96,15 +114,7 @@ def load_ki2(path: str | Path, *, cancelled: Callable[[], bool] | None = None) -
             )
     except OSError as exc:
         raise Ki2ReadError(Ki2ErrorKind.IO, f"棋譜ファイルを読み込めません（{exc}）。", source_name=name) from exc
-    try:
-        text = data.decode("cp932", errors="strict")
-    except UnicodeDecodeError as exc:
-        line_start = data.rfind(b"\n", 0, exc.start) + 1
-        column = len(data[line_start:exc.start].decode("cp932")) + 1
-        raise Ki2ReadError(Ki2ErrorKind.DECODE, "CP932として読み取れないバイトがあります。",
-                           source_name=name, location=Ki2Location(data.count(b"\n", 0, exc.start) + 1, column),
-                           byte_offset=exc.start) from exc
-    return replace(_parse(text, name, cancelled), file_source=file_source)
+    return data, file_source
 
 
 def parse_ki2(
@@ -141,14 +151,19 @@ def _parse(text: str, source_name: str | None, cancelled: Callable[[], bool] | N
     _replay(position, parsed.moves, source_name, cancelled)
     facts = _verify_position(position, result, source_name, result_location)
     check_cancel(cancelled, source_name)
-    record = GameRecord(
-        initial, tuple(position.get_move_history()),
-        black=replace(metadata.black, name=parsed.black_name),
-        white=replace(metadata.white, name=parsed.white_name),
-        started_at=parsed.started_at,
-        result=result,
-        metadata=metadata.settings,
-    )
+    try:
+        record = GameRecord(
+            initial, tuple(position.get_move_history()),
+            black=replace(metadata.black, name=parsed.black_name),
+            white=replace(metadata.white, name=parsed.white_name),
+            started_at=parsed.started_at,
+            result=result,
+            metadata=metadata.settings,
+            placement=metadata.placement,
+        )
+    except ValueError as exc:
+        raise Ki2ReadError(Ki2ErrorKind.POSITION, str(exc), source_name=source_name,
+                           location=parsed.metadata.location if parsed.metadata else parsed.board_location) from exc
     return Ki2LoadResult(record, facts, metadata.warnings, tuple(parsed.annotations), parsed.metadata,
                          metadata.version, metadata.resave_restrictions, tuple(parsed.header_order))
 
@@ -183,7 +198,7 @@ def _recorded_result(
     state = footer.state if footer is not None else RecordState.UNKNOWN
     outcome = footer.outcome if footer is not None else None
     location = footer.location if footer is not None else metadata_location
-    if metadata.version != METADATA_VERSION:
+    if metadata.version not in (METADATA_VERSION, PLACEMENT_METADATA_VERSION):
         return RecordedResult(state, outcome), location
     try:
         result = RecordedResult(

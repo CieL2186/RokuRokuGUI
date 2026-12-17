@@ -16,20 +16,42 @@ from source.kifu.ki2_diagnostics import (
     Ki2Annotation, Ki2AnnotationSection, Ki2ErrorKind, Ki2Location, Ki2ReadCancelled,
     Ki2ReadError, Ki2SaveError, Ki2SaveErrorKind, Ki2Warning,
 )
-from source.kifu.ki2_metadata import format_metadata, metadata_payload, parse_metadata
+from source.kifu.ki2_metadata import (
+    METADATA_VERSION, PLACEMENT_METADATA_VERSION, format_metadata, metadata_payload, parse_metadata,
+)
 from source.kifu.ki2_reader import Ki2FileSource, Ki2LoadResult, _recorded_result, _verify_position, start_replay
 from source.kifu.ki2_syntax import (
     BAD_CONTROL, MAX_FILE_BYTES, MAX_PLIES, METADATA_HEADER, _HORIZONTAL,
     format_headers, format_result_line, parse_document,
 )
-from source.kifu.live_record import CapturedGameRecord
-from source.kifu.model import GameRecord, RecordedResult, RecordState
+from source.kifu.live_record import CapturedGameRecord, CapturedPlacementRecord
+from source.kifu.model import GameRecord, PlacementOnlyRecord, RecordedResult, RecordState
 from source.kifu.notation import Ki2NoLegalMoveError, Ki2NotationError, format_move
+from source.kifu.placement_file import PLACEMENT_SUFFIX, PlacementLoadResult, encode_placement_file, parse_placement_file
+
+
+SaveSource = CapturedGameRecord | CapturedPlacementRecord | Ki2LoadResult | PlacementLoadResult
+PLACEMENT_OMISSION = "placement"
 
 
 class Ki2OutputFormat(StrEnum):
     ENRICHED = "enriched"
     BASIC = "basic"
+
+    @property
+    def suffix(self) -> str:
+        return ".ki2"
+
+
+class PlacementOutputFormat(StrEnum):
+    JSON = "placement"
+
+    @property
+    def suffix(self) -> str:
+        return PLACEMENT_SUFFIX
+
+
+SaveFormat = Ki2OutputFormat | PlacementOutputFormat
 
 
 def _annotation_fits(source: Ki2LoadResult, note: Ki2Annotation) -> bool:
@@ -45,9 +67,9 @@ def _annotation_fits(source: Ki2LoadResult, note: Ki2Annotation) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Ki2SavePlan:
-    source: CapturedGameRecord | Ki2LoadResult
+    source: SaveSource
     destination: Path
-    format: Ki2OutputFormat = Ki2OutputFormat.ENRICHED
+    format: SaveFormat = Ki2OutputFormat.ENRICHED
     overwrite: bool = False
     overwrite_target: OverwriteTarget | None = field(default=None, kw_only=True)
     omissions: tuple[str, ...] = field(init=False)
@@ -55,22 +77,25 @@ class Ki2SavePlan:
     _restricted: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.source, (CapturedGameRecord, Ki2LoadResult)):
-            raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "対局からの取得結果またはKI2の読込結果を指定してください。")
-        if not isinstance(self.format, Ki2OutputFormat) or type(self.overwrite) is not bool:
+        if not isinstance(self.source, (CapturedGameRecord, CapturedPlacementRecord, Ki2LoadResult, PlacementLoadResult)):
+            raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "対局からの取得結果または棋譜の読込結果を指定してください。")
+        if not isinstance(self.format, (Ki2OutputFormat, PlacementOutputFormat)) or type(self.overwrite) is not bool:
             raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "保存形式または上書き設定が不正です。")
         if self.overwrite_target is not None and (
             not self.overwrite or not isinstance(self.overwrite_target, OverwriteTarget)
         ):
             raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "上書き承認の対象が不正です。")
-        if not isinstance(self.source.record, GameRecord):
+        if not isinstance(self.source.record, (GameRecord, PlacementOnlyRecord)):
             raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "棋譜データが不正です。")
+        placement_only = isinstance(self.source.record, PlacementOnlyRecord)
+        if placement_only != (self.format is PlacementOutputFormat.JSON):
+            raise Ki2SaveError(Ki2SaveErrorKind.RESAVE_RESTRICTED, "plan", "棋譜のフェーズと保存形式が一致しません。")
         try:
             path = Path(self.destination).absolute()
         except (OSError, TypeError, ValueError) as exc:
             raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "出力先が不正です。") from exc
-        if path.suffix.casefold() != ".ki2" or "\0" in str(path) or (os.name == "nt" and ":" in path.name):
-            raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "出力先には .ki2 ファイルを指定してください。",
+        if path.suffix.casefold() != self.format.suffix or "\0" in str(path) or (os.name == "nt" and ":" in path.name):
+            raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", f"出力先には {self.format.suffix} ファイルを指定してください。",
                                destination=path)
         object.__setattr__(self, "destination", path)
 
@@ -90,6 +115,8 @@ class Ki2SavePlan:
                     omissions.extend(f"players.{side}.{item}" for side, player in value.items() for item in player)
                 elif key == "result":
                     omissions.extend(f"result.{item}" for item in value)
+                elif key == "extras":
+                    omissions.append(PLACEMENT_OMISSION)
                 elif key != "plies":
                     omissions.append(key)
         object.__setattr__(self, "_restricted", restricted)
@@ -103,6 +130,10 @@ class Ki2SavePlan:
     @property
     def requires_basic_copy(self) -> bool:
         return self._restricted
+
+    @property
+    def requires_new_destination(self) -> bool:
+        return self._restricted or PLACEMENT_OMISSION in self.omissions
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +165,13 @@ def _check_plan(plan: Ki2SavePlan, approval: Ki2OmissionApproval | None) -> None
                              or plan.source.file_source is None):
         raise _error(plan, Ki2SaveErrorKind.RESAVE_RESTRICTED, "plan",
                      "再保存が制限されています。出典が分かる棋譜から新規ファイルへ基本KI2で出力してください。")
+    if plan.requires_new_destination and plan.overwrite:
+        raise _error(plan, Ki2SaveErrorKind.RESAVE_RESTRICTED, "plan",
+                     "配置手順を省略する場合は、基本KI2を別の新規ファイルへ保存してください。")
     if plan.omissions and (not isinstance(approval, Ki2OmissionApproval) or approval.plan is not plan):
-        raise _error(plan, Ki2SaveErrorKind.OMISSIONS_UNAPPROVED, "plan", "この保存計画の情報省略が承認されていません。")
+        detail = ("この保存計画では配置手順の省略が承認されていません。" if PLACEMENT_OMISSION in plan.omissions
+                  else "この保存計画の情報省略が承認されていません。")
+        raise _error(plan, Ki2SaveErrorKind.OMISSIONS_UNAPPROVED, "plan", detail)
 
 
 def _check_cancel(plan: Ki2SavePlan, cancelled: Callable[[], bool] | None, *, ply: int | None = None) -> None:
@@ -263,7 +299,7 @@ def _encode_and_validate(
             or tuple((a.kind, a.text) for a in document.annotations)
             != tuple((a.kind, a.text) for a in plan._kept_annotations)):
         raise _error(plan, Ki2SaveErrorKind.RECORD, "validate", "再解釈したKI2の内容が書き出し元と一致しません。")
-    if enriched and (metadata.plies != record.plies
+    if enriched and (metadata.plies != record.plies or metadata.placement != record.placement
                      or (metadata.black.kind, metadata.black.engine, metadata.black.search)
                      != (record.black.kind, record.black.engine, record.black.search)
                      or (metadata.white.kind, metadata.white.engine, metadata.white.search)
@@ -282,6 +318,8 @@ def render_ki2(
     _check_cancel(plan, cancelled)
     source = plan.source
     record = source.record
+    if plan.format is PlacementOutputFormat.JSON:
+        return _render_placement(plan, cancelled)
     if record.plies > MAX_PLIES:
         raise _error(plan, Ki2SaveErrorKind.LIMIT, "replay", f"棋譜は最大{MAX_PLIES}手です。", field="plies")
     _check_headers(plan, record)
@@ -304,7 +342,8 @@ def render_ki2(
     line = None
     if enriched:
         try:
-            line = format_metadata(metadata_payload(record))
+            version = PLACEMENT_METADATA_VERSION if record.placement is not None else METADATA_VERSION
+            line = format_metadata(metadata_payload(record), version=version)
         except (TypeError, ValueError) as exc:
             raise _error(plan, Ki2SaveErrorKind.METADATA, "metadata", "追加情報をJSONに変換できません。") from exc
     text = _compose_text(plan, headers, tokens, line)
@@ -327,6 +366,23 @@ def render_ki2(
     return data
 
 
+def _render_placement(plan: Ki2SavePlan, cancelled: Callable[[], bool] | None) -> bytes:
+    source = plan.source
+    try:
+        data = encode_placement_file(source.record)
+        decoded = parse_placement_file(data, source_name=plan.destination.name, cancelled=cancelled)
+    except Ki2ReadCancelled as exc:
+        raise _error(plan, Ki2SaveErrorKind.CANCELLED, "cancel", "棋譜の保存を取り消しました。") from exc
+    except Ki2ReadError as exc:
+        kind = Ki2SaveErrorKind.LIMIT if exc.kind in (Ki2ErrorKind.FILE_SIZE, Ki2ErrorKind.METADATA_DEPTH) else Ki2SaveErrorKind.RECORD
+        raise _error(plan, kind, "validate", exc.detail, location=exc.location) from exc
+    except UnicodeEncodeError as exc:
+        raise _error(plan, Ki2SaveErrorKind.ENCODE, "encode", "UTF-8に変換できない文字があります。") from exc
+    if decoded.record != source.record or decoded.position_key != source.position_key:
+        raise _error(plan, Ki2SaveErrorKind.FINAL_POSITION, "validate", "配置棋譜が取得時の記録または局面と異なります。")
+    return data
+
+
 def is_same_source(origin: Ki2FileSource, target: Path) -> bool:
     target_paths = (target, target.resolve())
     path_keys = {os.path.normcase(os.path.normpath(p)) for p in (origin.path, origin.resolved) if p is not None}
@@ -342,10 +398,11 @@ def is_same_source(origin: Ki2FileSource, target: Path) -> bool:
 
 
 def _check_restricted_destination(plan: Ki2SavePlan) -> None:
-    if not plan.requires_basic_copy:
+    origin = plan.source.file_source if isinstance(plan.source, (Ki2LoadResult, PlacementLoadResult)) else None
+    if not plan.requires_new_destination or origin is None:
         return
     try:
-        same = is_same_source(plan.source.file_source, plan.destination)
+        same = is_same_source(origin, plan.destination)
     except (OSError, RuntimeError) as exc:
         raise _error(plan, Ki2SaveErrorKind.DESTINATION, "publish", "入力元と出力先の同一性を確認できません。") from exc
     if same:
@@ -366,7 +423,7 @@ def check_overwrite_target(plan: Ki2SavePlan) -> None:
     if actual != expected:
         raise _error(plan, Ki2SaveErrorKind.DESTINATION_CHANGED, "publish",
                      "上書き対象が変更・交換・削除されました。保存先を選び直してください。")
-    origin = plan.source.file_source if isinstance(plan.source, Ki2LoadResult) else None
+    origin = plan.source.file_source if isinstance(plan.source, (Ki2LoadResult, PlacementLoadResult)) else None
     if origin is None:
         return
     try:
@@ -449,11 +506,11 @@ def save_ki2(
 
 
 def save_ki2_unique(
-    source: CapturedGameRecord, destinations: Iterable[Path], mode: Ki2OutputFormat, *,
+    source: CapturedGameRecord | CapturedPlacementRecord, destinations: Iterable[Path], mode: SaveFormat, *,
     approved_omissions: tuple[str, ...], cancelled: Callable[[], bool] | None = None,
 ) -> Ki2SaveResult:
     """Publish a committed capture to the first available new name."""
-    if not isinstance(source, CapturedGameRecord):
+    if not isinstance(source, (CapturedGameRecord, CapturedPlacementRecord)):
         raise Ki2SaveError(Ki2SaveErrorKind.RECORD, "plan", "自動保存には確定した対局の棋譜が必要です。")
     data = None
     collision = None

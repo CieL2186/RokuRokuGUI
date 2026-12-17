@@ -3,7 +3,7 @@
 from enum import Enum
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QResizeEvent
+from PySide6.QtGui import QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QGridLayout, QLabel, QPlainTextEdit, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
@@ -13,7 +13,10 @@ from source.engine.search_limits import SEARCH_MODE_LABELS, SearchMode
 from source.gui.move_list_widget import MoveListWidget
 from source.kifu.ki2_diagnostics import Ki2AnnotationSection
 from source.kifu.ki2_reader import Ki2LoadResult
-from source.kifu.model import ClockSampleKind, RecordOutcome, RecordedResult, RecordState, SeatTimes
+from source.kifu.model import (
+    PLACEMENT_PLIES, ClockSampleKind, GameRecord, RecordOutcome, RecordedResult, RecordState, SeatTimes,
+)
+from source.kifu.placement_file import PlacementLoadResult
 from source.kifu.replay import ReplaySession, ReplaySource
 
 
@@ -146,6 +149,8 @@ def detail_text(source: ReplaySource) -> str:
         ))
     if isinstance(source, Ki2LoadResult):
         _add_file_details(lines, source)
+    elif isinstance(source, PlacementLoadResult) and source.file_source is not None:
+        lines.extend(("", f"読込元：{source.file_source.path.name}"))
     return "\n".join(lines)
 
 
@@ -192,6 +197,7 @@ class ReplayPanel(QWidget):
         super().__init__(parent)
         self._player_names = ""
         self._source: ReplaySource | None = None
+        self._ply = self._total_plies = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
@@ -220,13 +226,27 @@ class ReplayPanel(QWidget):
         self.move_list.setMinimumHeight(self.MOVE_LIST_MIN_HEIGHT)
         layout.addWidget(self.move_list, 1)
 
-        self.move_list.currentRowChanged.connect(self.seek_requested)
+        self.move_list.currentRowChanged.connect(self._seek_from_row)
         self.first_button.clicked.connect(lambda: self.seek_requested.emit(0))
-        self.back_button.clicked.connect(lambda: self.seek_requested.emit(self.move_list.currentRow() - 1))
-        self.next_button.clicked.connect(lambda: self.seek_requested.emit(self.move_list.currentRow() + 1))
-        self.last_button.clicked.connect(lambda: self.seek_requested.emit(self.move_list.count() - 1))
+        self.back_button.clicked.connect(lambda: self._step(-1))
+        self.next_button.clicked.connect(lambda: self._step(1))
+        self.last_button.clicked.connect(lambda: self.seek_requested.emit(self._total_plies))
         self.return_button.clicked.connect(self.return_requested)
         self.detail_button.clicked.connect(self._show_details)
+        self._navigation_keys = []
+        for key, delta in ((Qt.Key.Key_Left, -1), (Qt.Key.Key_Right, 1)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setEnabled(False)
+            shortcut.activated.connect(lambda step=delta: self._step(step))
+            self._navigation_keys.append(shortcut)
+
+    def _seek_from_row(self, row: int) -> None:
+        ply = self.move_list.replay_ply_at(row)
+        if ply is not None:
+            self.seek_requested.emit(ply)
+
+    def _step(self, delta: int) -> None:
+        self.seek_requested.emit(self._ply + delta)
 
     def show_record(self, session: ReplaySession) -> None:
         self._source = session.prepared.source
@@ -235,11 +255,24 @@ class ReplayPanel(QWidget):
         self._player_names = " ".join(names.split())
         self._update_names()
         self.result_label.setText(f"記録結果：{_record_result(record.result)}")
-        self.move_list.set_replay_moves(session.prepared.move_labels)
+        self.move_list.set_replay_moves(session.prepared.move_labels, placement_plies=session.prepared.placement_plies,
+                                        has_battle=isinstance(record, GameRecord))
+        for shortcut in self._navigation_keys:
+            shortcut.setEnabled(True)
 
     def show_ply(self, session: ReplaySession) -> None:
         ply, total = session.ply, session.total_plies
-        self.turn_label.setText(f"手番：{_SIDE[session.frame.side_to_move]}　{ply} / {total}手")
+        self._ply, self._total_plies = ply, total
+        placement_plies = session.prepared.placement_plies
+        if placement_plies is None:
+            progress = f"対局 {ply} / {total}手\n配置順未記録"
+        elif session.phase == "配置":
+            progress = f"通算 {ply} / {total}手\n配置 {session.phase_ply} / {PLACEMENT_PLIES}手"
+        elif session.phase_ply == 0:
+            progress = f"通算 {ply} / {total}手\n配置完了・対局0手"
+        else:
+            progress = f"通算 {ply} / {total}手\n対局 {session.phase_ply} / {total - placement_plies}手"
+        self.turn_label.setText(f"手番：{_SIDE[session.frame.side_to_move]}　{progress}")
         for button in (self.first_button, self.back_button):
             button.setEnabled(ply > 0)
         for button in (self.next_button, self.last_button):
@@ -252,7 +285,9 @@ class ReplayPanel(QWidget):
         self.names_label.clear()
         self.turn_label.clear()
         self.result_label.clear()
-        self.move_list.clear()
+        self.move_list.clear_replay_moves()
+        for shortcut in self._navigation_keys:
+            shortcut.setEnabled(False)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

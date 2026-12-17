@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 
@@ -16,6 +16,9 @@ from source.engine.search_limits import SearchSettings
 _SQUARES = tuple(Position.create_empty_board())
 _SIDES = ("black", "white")
 _DROPPABLE = frozenset("PLNSGBR")
+_PLACEMENT_PIECES = frozenset("KLNSGBR")
+STANDARD_PLACEMENT_ORIGIN = "standard-66-v1"
+PLACEMENT_PLIES = 12
 KI2_METADATA_VERSION = 1
 
 
@@ -82,6 +85,60 @@ class InitialPosition:
             promotion_ranks=self.promotion_ranks,
             keep_undo=keep_undo,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementMove:
+    side: str
+    piece: str
+    to_square: str
+
+    def __post_init__(self) -> None:
+        if type(self.side) is not str or self.side not in _SIDES:
+            raise ValueError("配置着手の先後が不正です。")
+        if type(self.piece) is not str or self.piece not in _PLACEMENT_PIECES:
+            raise ValueError("配置着手の駒種が不正です。")
+        if type(self.to_square) is not str or self.to_square not in _SQUARES:
+            raise ValueError("配置着手の座標が不正です。")
+
+    def to_move(self) -> Move:
+        return Move(None, self.to_square, drop_piece=self.piece)
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementHistory:
+    origin_id: str
+    moves: tuple[PlacementMove, ...] = ()
+
+    def __post_init__(self) -> None:
+        if type(self.origin_id) is not str or self.origin_id != STANDARD_PLACEMENT_ORIGIN:
+            raise ValueError("未対応の配置開始局面です。")
+        moves = tuple(self.moves)
+        if len(moves) > PLACEMENT_PLIES or any(type(move) is not PlacementMove for move in moves):
+            raise ValueError("配置着手の手数または形式が不正です。")
+        object.__setattr__(self, "moves", moves)
+        self.to_position()
+
+    @property
+    def plies(self) -> int:
+        return len(self.moves)
+
+    def to_position(self, *, plies: int | None = None) -> Position:
+        """Reapply the recorded prefix to a detached position."""
+        count = self.plies if plies is None else plies
+        if type(count) is not int or not 0 <= count <= self.plies:
+            raise ValueError("指定した手数は配置履歴の範囲外です。")
+
+        position = Position(keep_undo=False)
+        for ply, move in enumerate(self.moves[:count], 1):
+            if position.phase != "配置" or position.side_to_move != move.side:
+                raise ValueError(f"配置{ply}手目のフェーズまたは手番が一致しません。")
+            if not position.do_move(move.to_move()):
+                raise ValueError(f"配置{ply}手目は合法手ではありません。")
+        expected_phase = "対局" if count == PLACEMENT_PLIES else "配置"
+        if position.phase != expected_phase:
+            raise ValueError("配置手数と配置完了の状態が一致しません。")
+        return position
 
 
 class RecordState(Enum):
@@ -337,6 +394,25 @@ class RecordMetadata:
         _optional_type(self.end_settings, RecordedEndSettings, "終局条件設定")
 
 
+def _validate_record_fields(
+    black: RecordedPlayer, white: RecordedPlayer, result: RecordedResult,
+    metadata: RecordMetadata | None, started_at: datetime | None,
+) -> datetime | None:
+    for value, expected, label in (
+        (black, RecordedPlayer, "先手"),
+        (white, RecordedPlayer, "後手"),
+        (result, RecordedResult, "対局結果"),
+    ):
+        if type(value) is not expected:
+            raise ValueError(f"{label}の型が不正です。")
+    _optional_type(started_at, datetime, "開始日時")
+    _optional_type(metadata, RecordMetadata, "棋譜追加情報")
+    if started_at is not None and started_at.tzinfo is not None:
+        offset = started_at.utcoffset()
+        return started_at.replace(tzinfo=timezone(offset) if offset is not None else None)
+    return started_at
+
+
 @dataclass(frozen=True, slots=True)
 class GameRecord:
     initial_position: InitialPosition
@@ -346,22 +422,20 @@ class GameRecord:
     started_at: datetime | None = None
     result: RecordedResult = RecordedResult()
     metadata: RecordMetadata | None = None
+    placement: PlacementHistory | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
-        for value, expected, label in (
-            (self.initial_position, InitialPosition, "開始局面"),
-            (self.black, RecordedPlayer, "先手"),
-            (self.white, RecordedPlayer, "後手"),
-            (self.result, RecordedResult, "対局結果"),
-        ):
-            if type(value) is not expected:
-                raise ValueError(f"{label}の型が不正です。")
-        _optional_type(self.started_at, datetime, "開始日時")
-        _optional_type(self.metadata, RecordMetadata, "棋譜追加情報")
-        if self.started_at is not None and self.started_at.tzinfo is not None:
-            offset = self.started_at.utcoffset()
-            fixed_zone = timezone(offset) if offset is not None else None
-            object.__setattr__(self, "started_at", self.started_at.replace(tzinfo=fixed_zone))
+        if type(self.initial_position) is not InitialPosition:
+            raise ValueError("開始局面の型が不正です。")
+        started_at = _validate_record_fields(self.black, self.white, self.result, self.metadata, self.started_at)
+        object.__setattr__(self, "started_at", started_at)
+        _optional_type(self.placement, PlacementHistory, "配置履歴")
+        if self.placement is not None:
+            if self.placement.plies != PLACEMENT_PLIES:
+                raise ValueError("対局開始局面に対応する配置履歴は12手必要です。")
+            position = self.placement.to_position()
+            if self.initial_position != InitialPosition.from_state(position.board, position.hands, position.side_to_move):
+                raise ValueError("配置履歴を適用した局面が対局開始局面と一致しません。")
         moves = tuple(self.moves)
         for move in moves:
             if type(move) is not Move or not _has_valid_move_shape(move):
@@ -371,6 +445,27 @@ class GameRecord:
     @property
     def plies(self) -> int:
         return len(self.moves)
+
+
+@dataclass(frozen=True, slots=True)
+class PlacementOnlyRecord:
+    placement: PlacementHistory
+    black: RecordedPlayer = RecordedPlayer()
+    white: RecordedPlayer = RecordedPlayer()
+    started_at: datetime | None = None
+    result: RecordedResult = RecordedResult()
+    metadata: RecordMetadata | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.placement) is not PlacementHistory or self.placement.plies >= PLACEMENT_PLIES:
+            raise ValueError("配置途中棋譜には0〜11手の配置履歴が必要です。")
+        started_at = _validate_record_fields(self.black, self.white, self.result, self.metadata, self.started_at)
+        object.__setattr__(self, "started_at", started_at)
+        if (self.result.reason not in (
+            None, RecordedEndReason.INTERRUPTED, RecordedEndReason.RESIGNATION, RecordedEndReason.TIMEOUT,
+            RecordedEndReason.ILLEGAL_MOVE, RecordedEndReason.ENGINE_ERROR, RecordedEndReason.INTERNAL_ERROR,
+        ) or self.result.adjudication is not None or self.result.impasse is not None):
+            raise ValueError("配置途中の局面に通常対局の終局理由や裁定を記録できません。")
 
 
 def _has_valid_move_shape(move: Move) -> bool:

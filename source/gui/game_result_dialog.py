@@ -69,6 +69,7 @@ class GameResultDialog(QDialog):
         save_row = QHBoxLayout()
         self.autosave_label = QLabel()
         self.autosave_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.autosave_label.setWordWrap(True)
         self.autosave_details_button = QPushButton("自動保存の詳細…", self)
         self.autosave_details_button.setAutoDefault(False)
         self.autosave_details_button.clicked.connect(lambda: self.save_details_requested.emit(self.result_key))

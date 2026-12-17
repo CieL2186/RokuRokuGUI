@@ -21,8 +21,9 @@ from source.gui.kifu_dialogs import SaveChoice, save_destination, suggested_file
 from source.gui.main_window import MainWindow
 from source.kifu.ki2_diagnostics import Ki2SaveError, Ki2SaveErrorKind
 from source.kifu.ki2_reader import load_ki2, parse_ki2
-from source.kifu.ki2_writer import Ki2OutputFormat, save_ki2
+from source.kifu.ki2_writer import Ki2OutputFormat, PlacementOutputFormat, save_ki2
 from source.kifu.model import EngineIdentity, PlayerKind, RecordState
+from source.kifu.placement_file import load_placement_file
 from source.kifu.replay import prepare_replay
 from test_ki2_reader import artificial_document, cycle_document, metadata, standard_document
 
@@ -113,8 +114,15 @@ class KifuIoGuiTest(unittest.TestCase):
     def test_boot_availability_and_real_keyboard_shortcuts_with_dialog_adapters(self):
         w = self.window
         self.assertTrue(w.open_kifu_action.isEnabled())
-        self.assertFalse(w.save_kifu_action.isEnabled())
-        self.assertFalse(self.actions.save())
+        self.assertTrue(w.save_kifu_action.isEnabled())
+        initial = self.root / "initial.rrkifu"
+        w.activateWindow()
+        with patch.object(self.dialogs, "choose_save", return_value=SaveChoice(str(initial), PlacementOutputFormat.JSON)) as dialog:
+            QTest.keyClick(w, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+            self.finish_save()
+            self.assertTrue(dialog.call_args.kwargs["placement_only"])
+        self.assertEqual(load_placement_file(initial).record.placement.plies, 0)
+        self.assertIsNone(load_placement_file(initial).record.started_at)
         path = self.write()
         w.activateWindow()
         with patch.object(self.dialogs, "choose_open", return_value=path) as dialog:
@@ -354,7 +362,7 @@ class KifuIoGuiTest(unittest.TestCase):
 
         with patch.object(self.dialogs, "choose_save", return_value=SaveChoice(str(out), BASIC)), patch.object(
             self.dialogs, "confirm", side_effect=confirm,
-        ), patch.object(self.game, "capture_game_record", wraps=self.game.capture_game_record) as capture:
+        ), patch.object(self.game, "capture_match_record", wraps=self.game.capture_match_record) as capture:
             self.assertTrue(self.actions.save())
             self.finish_save()
             capture.assert_called_once()

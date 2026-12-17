@@ -26,6 +26,7 @@ class GameResult:
     auto_display: bool = True
     autosave_enabled: bool = False
     autosave_eligible: bool = False
+    autosave_exclusion: str | None = None
 
     @property
     def key(self) -> tuple[int, int]:

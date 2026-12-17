@@ -21,7 +21,7 @@ def load_autosave_preferences(settings: QSettings) -> AutosaveSettings:
         directory=Path(directory) if directory else None,
         format=mode,
         interrupted=settings.value(_PREFIX + "interrupted", False, type=bool),
-        basic_approval_version=BASIC_APPROVAL_VERSION if approved == str(BASIC_APPROVAL_VERSION) else 0,
+        basic_approval_version=int(approved) if approved in ("1", str(BASIC_APPROVAL_VERSION)) else 0,
     )
 
 

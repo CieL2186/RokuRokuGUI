@@ -21,15 +21,16 @@ def autosave_destinations(event: AutosaveEvent, directory: Path):
     white = filename_part(record.white.name or "", "後手", 36)
     stem = f"{event.ended_at:%Y%m%d_%H%M%S}_{black}_vs_{white}_g{event.game_number:03}"
     # The numeric prefix prevents reserved Windows base names.
-    yield directory / f"{stem}.ki2"
+    suffix = event.output_format.suffix
+    yield directory / f"{stem}{suffix}"
     for number in range(2, AUTOSAVE_NAME_ATTEMPTS + 1):
-        yield directory / f"{stem}-{number:03}.ki2"
+        yield directory / f"{stem}-{number:03}{suffix}"
 
 
 def save_autosave(event: AutosaveEvent, directory: Path | None, *, cancelled) -> Ki2SaveResult:
     if directory is None or not directory.is_absolute():
         raise Ki2SaveError(Ki2SaveErrorKind.DESTINATION, "plan", "自動保存先が指定されていません。")
-    return save_ki2_unique(event.captured, autosave_destinations(event, directory), event.settings.format,
+    return save_ki2_unique(event.captured, autosave_destinations(event, directory), event.output_format,
                            approved_omissions=event.settings.approved_omissions, cancelled=cancelled)
 
 

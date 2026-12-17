@@ -27,6 +27,7 @@ from source.kifu.ki2_diagnostics import Ki2SaveError, Ki2SaveErrorKind as Error
 from source.kifu.ki2_reader import load_ki2, parse_ki2
 from source.kifu.ki2_writer import Ki2OutputFormat as Format
 from source.kifu.model import ClockSampleKind, RecordState
+from source.kifu.placement_file import load_placement_file
 from test_engine_communication import FIXTURE, PYTHON
 from test_impasse import contested_position
 from test_ki2_reader import artificial_document, cycle_document, standard_document
@@ -90,9 +91,14 @@ class AutosaveTest(unittest.TestCase):
     def compare(self):
         self.wait(lambda: not self.saves.busy)
         for event, result in self.products:
-            loaded = load_ki2(result.destination)
+            if result.destination.suffix == ".rrkifu":
+                loaded = load_placement_file(result.destination)
+                key = loaded.position_key
+            else:
+                loaded = load_ki2(result.destination)
+                key = loaded.facts.final_position_key
             self.assertEqual(loaded.record, event.captured.record)
-            self.assertEqual(loaded.facts.final_position_key, event.captured.position_key)
+            self.assertEqual(key, event.captured.position_key)
 
     def hold_saves(self, *, manual=False):
         entered, release = Event(), Event()
@@ -223,14 +229,18 @@ class AutosaveTest(unittest.TestCase):
         self.assertEqual(self.saves.accepted, 1)
 
     def test_preparing_and_placement_endings_are_excluded(self):
+        self.assertFalse(self.game.can_autosave_interruption())
         self.game.new_game_from_settings({"autosave": self.options})
         self.game.interrupt_match()
-        self.assertFalse(self.events)
+        self.assertEqual(len(self.events), 1)
+        self.assertIs(self.events[0].captured.record.result.state, RecordState.INTERRUPTED)
+        self.assertEqual(self.events[0].captured.record.placement.plies, 0)
+        self.compare()
         with patch.object(self.game, "_start_engines"):
             self.start()
         self.assertIs(self.match.state, GameState.PREPARING)
         self.game.interrupt_match()
-        self.assertFalse(self.events)
+        self.assertEqual(len(self.events), 1)
 
     def test_disabled_and_interruption_policy_and_accepted_new_game(self):
         self.start(autosave=replace(self.options, enabled=False))
@@ -309,7 +319,10 @@ class AutosaveTest(unittest.TestCase):
                     self.assertEqual(self.game.autosave_settings, self.options)
                 else:
                     self.assertEqual(self.game.finished_matches, ())
-        self.assertEqual(self.saves.succeeded, 3)
+        self.assertEqual(self.saves.succeeded, 4)
+        interrupted = [event for event in self.events if event.captured.record.result.state is RecordState.INTERRUPTED]
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(interrupted[0].captured.record.placement.plies, 0)
         self.compare()
 
     def test_undo_and_reend_keep_distinct_pending_captures(self):

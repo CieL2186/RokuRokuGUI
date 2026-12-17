@@ -22,6 +22,7 @@ from source.core.position import Position
 from source.controller.match_clock import MatchClock
 from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
 from source.kifu.live_record import BattleStart
+from source.kifu.model import STANDARD_PLACEMENT_ORIGIN
 from source.debug_log import LogKind
 
 
@@ -172,6 +173,7 @@ class MatchController:
         self.repetition_history = RepetitionHistory()
         self.end_settings = EndSettings()
         self.battle_start: BattleStart | None = None
+        self._placement_start_position: Position | None = None
         self.started_at: datetime | None = None
         self._implicit_start = False
         self._commit_depth = 0
@@ -216,6 +218,18 @@ class MatchController:
                 and self.state is GameState.WAIT_HUMAN and self.position.phase == "配置"
                 and not self.position.move_history)
 
+    @property
+    def started_explicitly(self) -> bool:
+        return not self._implicit_start and self.started_at is not None
+
+    @property
+    def placement_origin_id(self) -> str | None:
+        # Clock history adds one entry per committed move, even with no clock.
+        if (self.position is self._placement_start_position
+                and len(self.position.move_history) == len(self._clock_history)):
+            return STANDARD_PLACEMENT_ORIGIN
+        return None
+
     def setup_players(self, black_player, white_player) -> None:
         self._active_search = None
         self.black_player = black_player
@@ -250,6 +264,7 @@ class MatchController:
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
         self.position = position if position is not None else Position()
+        self._placement_start_position = self.position if position is None else None
         self.battle_start = None
         if self.position.phase == "対局" and not self.position.move_history:
             self.battle_start = BattleStart.capture(self.position)

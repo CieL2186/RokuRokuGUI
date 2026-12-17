@@ -625,7 +625,7 @@ class MatchSettingDialog(QDialog):
         self.kifu_format_combo.addItem("追加情報付きKI2", Ki2OutputFormat.ENRICHED.value)
         self.kifu_format_combo.addItem("基本KI2", Ki2OutputFormat.BASIC.value)
         self.save_interrupted_check = QCheckBox("中断した対局も保存")
-        self.autosave_hint = QLabel("基本KI2では時計・探索条件・終局理由などの追加情報を省略します。")
+        self.autosave_hint = QLabel()
         self.autosave_hint.setWordWrap(True)
 
         layout.addWidget(self.auto_save_check, 0, 0, 1, 3)
@@ -691,7 +691,10 @@ class MatchSettingDialog(QDialog):
         autosave = self.auto_save_check.isChecked()
         for widget in (self.save_dir_edit, self.save_dir_button, self.kifu_format_combo, self.save_interrupted_check):
             widget.setEnabled(autosave)
-        self.autosave_hint.setVisible(autosave and self.kifu_format_combo.currentData() == Ki2OutputFormat.BASIC.value)
+        basic = self.kifu_format_combo.currentData() == Ki2OutputFormat.BASIC.value
+        self.autosave_hint.setVisible(autosave)
+        self.autosave_hint.setText("配置完了局のみ保存し、配置手順や時計などの追加情報を省略します。" if basic else
+                                   "配置途中の終局は配置棋譜（.rrkifu）で保存します。")
         byoyomi = self.byoyomi_radio.isChecked()
         increment = self.increment_radio.isChecked()
         main_time = self.time_main_radio.isChecked() or increment
@@ -921,11 +924,12 @@ class MatchSettingDialog(QDialog):
             self.save_dir_edit.setFocus()
 
     def _accept_autosave(self, choice: AutosaveSettings) -> None:
-        if choice.enabled and choice.format is Ki2OutputFormat.BASIC and not choice.approved_omissions:
+        if (choice.enabled and choice.format is Ki2OutputFormat.BASIC
+                and choice.basic_approval_version != BASIC_APPROVAL_VERSION):
             if not KifuDialogs(self).confirm(
                 "基本KI2の情報省略",
                 "自動保存時に対局者の種類、エンジン情報、探索条件、時計設定・残高、終局条件、"
-                "対局状態の注釈、終局理由、裁定、持将棋の採点を省略します。\n"
+                "対局状態の注釈、終局理由、裁定、持将棋の採点と、配置手順を省略します。\n"
                 "対局者名、開始局面、着手、勝敗は基本KI2に記録します。",
                 "省略を承認",
             ):

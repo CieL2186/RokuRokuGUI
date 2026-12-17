@@ -144,7 +144,7 @@ class Ki2WriterTest(unittest.TestCase):
         self.assert_error(Error.RECORD, self.plan, source.record)
 
     def test_unknown_version_and_extras_restrict_save_and_require_file_provenance(self):
-        for version, data in ((2, {"players": {"note": "future"}}), (1, {"extras": {"note": "future"}})):
+        for version, data in ((99, {"players": {"note": "future"}}), (1, {"extras": {"note": "future"}})):
             with self.subTest(version=version):
                 text = standard_document(metadata=metadata(data, version=version)) + "# keep\n"
                 original, source = self.from_file(text)

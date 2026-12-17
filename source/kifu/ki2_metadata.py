@@ -12,7 +12,8 @@ import unicodedata
 from source.engine.search_limits import SearchMode, SearchSettings
 from source.kifu.ki2_diagnostics import Ki2Annotation, Ki2ErrorKind, Ki2ReadError, Ki2Warning
 from source.kifu.model import (
-    KI2_METADATA_VERSION, ClockMode, ClockSampleKind, EngineIdentity, GameRecord, ImpasseScore, PlayerKind, RecordMetadata,
+    KI2_METADATA_VERSION, PLACEMENT_PLIES, ClockMode, ClockSampleKind, EngineIdentity, GameRecord,
+    ImpasseScore, PlacementHistory, PlacementMove, PlayerKind, RecordMetadata,
     RecordedAdjudication, RecordedClockSettings, RecordedClockSnapshot, RecordedEndReason,
     RecordedEndSettings, RecordedPlayer, RecordOutcome, RecordState, SeatTimes,
 )
@@ -20,6 +21,7 @@ from source.kifu.model import (
 
 METADATA_PREFIX = "*RokuRokuGUI.Metadata"
 METADATA_VERSION = KI2_METADATA_VERSION
+PLACEMENT_METADATA_VERSION = 2
 METADATA_SCOPE = "annotations"
 MAX_METADATA_BYTES = 16 * 1024  # CP932 bytes of the entire comment line, excluding CRLF/LF.
 MAX_JSON_DEPTH = 8  # The root object counts as one level. Every object or array adds one.
@@ -61,6 +63,7 @@ class ParsedMetadata:
     black: RecordedPlayer = RecordedPlayer()
     white: RecordedPlayer = RecordedPlayer()
     settings: RecordMetadata | None = None
+    placement: PlacementHistory | None = None
     warnings: tuple[Ki2Warning, ...] = ()
     resave_restrictions: tuple[ResaveRestriction, ...] = ()
 
@@ -112,6 +115,12 @@ def _finite_float(text: str) -> float:
     return number
 
 
+def _decode_json_object(payload: str, label: str) -> dict[str, object]:
+    _check_depth(payload)
+    return _object(json.loads(payload, object_pairs_hook=_unique_object,
+                              parse_constant=_finite_float, parse_float=_finite_float), label)
+
+
 def _check_annotation_content(value: object) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
@@ -153,9 +162,9 @@ def _decode_model(model, raw, *, converters=None, required=()):
     })
 
 
-def _player(raw: object) -> RecordedPlayer:
+def _player(raw: object, *, include_name: bool = False) -> RecordedPlayer:
     data = _object(raw, "対局者の追加情報")
-    _only_fields(data, _PLAYER_FIELDS, "対局者の追加情報")
+    _only_fields(data, (*_PLAYER_FIELDS, "name") if include_name else _PLAYER_FIELDS, "対局者の追加情報")
     return _decode_model(RecordedPlayer, data, converters={
         "kind": PlayerKind,
         "engine": lambda obj: _decode_model(EngineIdentity, obj),
@@ -163,10 +172,14 @@ def _player(raw: object) -> RecordedPlayer:
     })
 
 
-def _known_metadata(data: dict[str, object], plies: int | None) -> ParsedMetadata:
-    result = data.get("result")
-    players = data.get("players") or {}
-    _only_fields(players, ("black", "white"), "players")
+_SETTINGS_FIELDS = ("clock_settings", "clock_snapshot", "end_settings")
+_RESULT_CONVERTERS = {
+    "state": RecordState, "outcome": RecordOutcome, "reason": RecordedEndReason,
+    "adjudication": RecordedAdjudication, "impasse": lambda obj: _decode_model(ImpasseScore, obj),
+}
+
+
+def _decode_settings(data: dict[str, object]) -> RecordMetadata:
     settings = data.get("clock_settings")
     snapshot = data.get("clock_snapshot")
     end_settings = data.get("end_settings")
@@ -174,27 +187,33 @@ def _known_metadata(data: dict[str, object], plies: int | None) -> ParsedMetadat
     def seat_times(value: object) -> SeatTimes:
         return _decode_model(SeatTimes, value)
 
+    return RecordMetadata(
+        clock_settings=_decode_model(RecordedClockSettings, settings, converters={
+            "mode": ClockMode, "main": seat_times, "byoyomi": seat_times, "increment": seat_times,
+        }) if settings is not None else None,
+        clock_snapshot=_decode_model(RecordedClockSnapshot, snapshot, converters={
+            "kind": ClockSampleKind, "committed": seat_times,
+        }, required=("kind",)) if snapshot is not None else None,
+        end_settings=_decode_model(RecordedEndSettings, end_settings, converters={
+            "repetition_adjudication": RecordedAdjudication,
+            "mutual_entry_adjudication": RecordedAdjudication,
+        }) if end_settings is not None else None,
+    )
+
+
+def _known_metadata(data: dict[str, object], plies: int | None, version: int) -> ParsedMetadata:
+    result = data.get("result")
+    players = data.get("players") or {}
+    _only_fields(players, ("black", "white"), "players")
+
     return ParsedMetadata(
-        version=METADATA_VERSION,
+        version=version,
         plies=plies,
-        result=_decode_model(ResultAnnotations, result, converters={
-            "state": RecordState, "outcome": RecordOutcome, "reason": RecordedEndReason,
-            "adjudication": RecordedAdjudication, "impasse": lambda obj: _decode_model(ImpasseScore, obj),
-        }) if result is not None else ResultAnnotations(),
+        result=_decode_model(ResultAnnotations, result, converters=_RESULT_CONVERTERS)
+        if result is not None else ResultAnnotations(),
         black=_player(players["black"]) if players.get("black") is not None else RecordedPlayer(),
         white=_player(players["white"]) if players.get("white") is not None else RecordedPlayer(),
-        settings=RecordMetadata(
-            clock_settings=_decode_model(RecordedClockSettings, settings, converters={
-                "mode": ClockMode, "main": seat_times, "byoyomi": seat_times, "increment": seat_times,
-            }) if settings is not None else None,
-            clock_snapshot=_decode_model(RecordedClockSnapshot, snapshot, converters={
-                "kind": ClockSampleKind, "committed": seat_times,
-            }, required=("kind",)) if snapshot is not None else None,
-            end_settings=_decode_model(RecordedEndSettings, end_settings, converters={
-                "repetition_adjudication": RecordedAdjudication,
-                "mutual_entry_adjudication": RecordedAdjudication,
-            }) if end_settings is not None else None,
-        ),
+        settings=_decode_settings(data),
     )
 
 
@@ -210,8 +229,25 @@ def _encode_fields(model, names) -> dict[str, object]:
     return {name: _metadata_value(value) for name in names if (value := getattr(model, name)) is not None}
 
 
+def _placement_payload(placement: PlacementHistory) -> dict[str, object]:
+    return {
+        "origin_id": placement.origin_id,
+        "placements": [[move.side, move.piece, move.to_square] for move in placement.moves],
+    }
+
+
+def _decode_placement(raw: object, *, complete: bool) -> PlacementHistory:
+    data = _object(raw, "配置履歴")
+    _only_fields(data, ("origin_id", "placements"), "配置履歴")
+    moves = data.get("placements")
+    if (not isinstance(moves, list) or (len(moves) != PLACEMENT_PLIES if complete else len(moves) >= PLACEMENT_PLIES)
+            or any(not isinstance(move, list) or len(move) != 3 for move in moves)):
+        raise ValueError("配置履歴の手数または着手の形式が不正です。")
+    return PlacementHistory(data.get("origin_id"), tuple(PlacementMove(*move) for move in moves))
+
+
 def metadata_payload(record: GameRecord) -> dict[str, object]:
-    """Project typed v1 fields. The basic part already carries names and the footer."""
+    """Project the versioned fields. The basic part already carries names and the footer."""
     data = {"plies": record.plies}
     players = {side: values for side in ("black", "white")
                if (values := _encode_fields(getattr(record, side), _PLAYER_FIELDS))}
@@ -225,13 +261,15 @@ def metadata_payload(record: GameRecord) -> dict[str, object]:
     if fields_data := _metadata_value(annotations):
         data["result"] = fields_data
     if record.metadata is not None:
-        data.update(_encode_fields(record.metadata, ("clock_settings", "clock_snapshot", "end_settings")))
+        data.update(_encode_fields(record.metadata, _SETTINGS_FIELDS))
+    if record.placement is not None:
+        data["extras"] = {"placement_record": _placement_payload(record.placement)}
     return data
 
 
-def format_metadata(data: dict[str, object]) -> str:
+def format_metadata(data: dict[str, object], *, version: int = METADATA_VERSION) -> str:
     payload = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
-    return f"{METADATA_PREFIX} v={METADATA_VERSION} scope={METADATA_SCOPE} {payload}"
+    return f"{METADATA_PREFIX} v={version} scope={METADATA_SCOPE} {payload}"
 
 
 def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) -> ParsedMetadata:
@@ -251,9 +289,7 @@ def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) ->
                            source_name=source_name, location=location)
     try:
         version = int(version_text)
-        _check_depth(payload)
-        data = _object(json.loads(payload, object_pairs_hook=_unique_object,
-                                  parse_constant=_finite_float, parse_float=_finite_float), "追加情報")
+        data = _decode_json_object(payload, "追加情報")
         _only_fields(data, _DOCUMENTARY_SECTIONS | {"plies"}, "追加情報")
         for key in _DOCUMENTARY_SECTIONS.intersection(data):
             if data[key] is not None:
@@ -262,7 +298,7 @@ def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) ->
         plies = data.get("plies")
         if "plies" in data and (type(plies) is not int or plies < 0):
             raise ValueError("pliesは0以上の整数で指定してください。")
-        if version != METADATA_VERSION:
+        if version not in (METADATA_VERSION, PLACEMENT_METADATA_VERSION):
             result_data = data.get("result") or {}
             state, outcome = result_data.get("state"), result_data.get("outcome")
             return ParsedMetadata(
@@ -275,7 +311,13 @@ def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) ->
                                      f"追加情報v{version}は未対応です。基本部分を表示します。", location),),
                 resave_restrictions=(ResaveRestriction.UNKNOWN_METADATA_VERSION,),
             )
-        parsed = _known_metadata(data, plies)
+        parsed = _known_metadata(data, plies, version)
+        extras = data.get("extras") or {}
+        if version == PLACEMENT_METADATA_VERSION:
+            if plies is None:
+                raise ValueError("追加情報v2にはpliesが必要です。")
+            parsed = replace(parsed, placement=_decode_placement(extras.get("placement_record"), complete=True))
+            extras = extras.keys() - {"placement_record"}
     except _DepthLimit as exc:
         raise Ki2ReadError(Ki2ErrorKind.METADATA_DEPTH, str(exc), source_name=source_name, location=location) from exc
     except _UnsupportedField as exc:
@@ -283,7 +325,7 @@ def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) ->
     except ValueError as exc:
         raise Ki2ReadError(Ki2ErrorKind.METADATA, str(exc), source_name=source_name, location=location) from exc
 
-    if data.get("extras"):
+    if extras:
         return replace(
             parsed,
             warnings=(Ki2Warning(Ki2ErrorKind.UNSUPPORTED_METADATA_FIELD,

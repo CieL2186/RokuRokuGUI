@@ -34,7 +34,10 @@ from source.engine.usi_parser import USIIdentity
 from source.kifu.autosave import AutosaveEvent, AutosaveSettings
 from source.kifu.ki2_diagnostics import Ki2SaveDiagnostic, Ki2SaveError, Ki2SaveErrorKind
 from source.kifu.ki2_syntax import MAX_PLIES
-from source.kifu.live_record import CapturedGameRecord, capture_live_record
+from source.kifu.ki2_writer import Ki2OutputFormat
+from source.kifu.live_record import (
+    CapturedGameRecord, CapturedPlacementRecord, capture_live_match_record, capture_live_record,
+)
 
 
 class GameController:
@@ -138,12 +141,22 @@ class GameController:
     def can_autosave_interruption(self) -> bool:
         match = self.match_controller
         return (not self._replay_active and not match.is_ended()
-                and self._autosave_eligible(match.state, EndReason.INTERRUPTED))
+                and self._autosave_exclusion(match.state, EndReason.INTERRUPTED) is None)
 
-    def _autosave_eligible(self, state: GameState, reason: EndReason) -> bool:
-        return (self._autosave.enabled and state is not GameState.PREPARING
-                and self.position.phase == "対局"
-                and (reason is not EndReason.INTERRUPTED or self._autosave.interrupted))
+    def _autosave_exclusion(self, state: GameState, reason: EndReason) -> str | None:
+        match = self.match_controller
+        if not self._autosave.enabled:
+            return "自動保存は無効"
+        if state is GameState.PREPARING or not match.started_explicitly:
+            return "対局の準備が完了していない"
+        if reason is EndReason.INTERRUPTED and not self._autosave.interrupted:
+            return "中断局の保存が無効"
+        if self.position.phase == "配置":
+            if self._autosave.format is Ki2OutputFormat.BASIC:
+                return "基本KI2は配置完了局のみ"
+            if match.placement_origin_id is None:
+                return "配置手順を取得できない"
+        return None
 
     @property
     def replay_identity(self) -> tuple[int, int, int, int]:
@@ -167,8 +180,8 @@ class GameController:
         if self._engines or self._awaiting_ready or self._status_before_reap is not None:
             return "AIエンジンの回収完了後に棋譜を閲覧してください。"
         if match.is_ended():
-            if current_match and match.position.phase != "対局":
-                return "配置が完了していないため、現在局の棋譜を閲覧できません。"
+            if current_match and match.position.phase == "配置" and match.placement_origin_id is None:
+                return "配置手順を取得できないため、現在局の棋譜を閲覧できません。"
             return None
         if not current_match and match.is_unstarted:
             player = match.current_player()
@@ -183,18 +196,35 @@ class GameController:
         self._refresh_view(self.position)
 
     def capture_game_record(self) -> CapturedGameRecord:
+        self._check_record_capture(include_placement=False)
+        return self._capture_record()
+
+    def capture_match_record(self) -> CapturedGameRecord | CapturedPlacementRecord:
+        """Capture the full match with its verified placement history, when available."""
+        self._check_record_capture(include_placement=True)
+        return self._capture_full_record()
+
+    def _capture_full_record(self) -> CapturedGameRecord | CapturedPlacementRecord:
+        if self.position.phase == "対局":
+            return self._capture_record(include_placement=True)
+        settings = self._match_settings or {}
+        return capture_live_match_record(
+            self.match_controller, series_id=self._series_id, black_name=settings.get("black_name"),
+            white_name=settings.get("white_name"),
+        )
+
+    def _check_record_capture(self, *, include_placement: bool) -> None:
         match = self.match_controller
         if QThread.currentThread() != self._gui_thread or self._switching_match or match.capture_busy:
             raise Ki2SaveError(Ki2SaveErrorKind.CAPTURE_BUSY, "capture", "対局状態の更新完了後に局面を取得してください。")
-        if match.state == GameState.PREPARING and match.position.phase == "対局":
+        if match.state == GameState.PREPARING and (include_placement or match.position.phase == "対局"):
             raise Ki2SaveError(Ki2SaveErrorKind.CAPTURE_BUSY, "capture", "対局の準備中です。")
-        return self._capture_record()
 
-    def _capture_record(self) -> CapturedGameRecord:
+    def _capture_record(self, *, include_placement: bool = False) -> CapturedGameRecord:
         settings = self._match_settings or {}
         return capture_live_record(
             self.match_controller, series_id=self._series_id, black_name=settings.get("black_name"),
-            white_name=settings.get("white_name"),
+            white_name=settings.get("white_name"), include_placement=include_placement,
         )
 
     @property
@@ -211,7 +241,7 @@ class GameController:
                 and not self._switching_match and self._after_reap is None and self._pending_rematch is None
                 and self._scheduled_rematch is None)
 
-    def _capture_game_result(self, result: MatchResult, *, autosave_eligible: bool) -> GameResult:
+    def _capture_game_result(self, result: MatchResult, *, autosave_exclusion: str | None) -> GameResult:
         match = self.match_controller
         settings = self._match_settings or {}
         phase = match.position.phase
@@ -240,7 +270,8 @@ class GameController:
             str(settings.get("black_name") or ""), str(settings.get("white_name") or ""),
             phase, placement_plies, battle_plies, phase == "対局", self._undo_plies(), interruption,
             auto_display=settings.get("show_game_result", True),
-            autosave_enabled=self._autosave.enabled, autosave_eligible=autosave_eligible,
+            autosave_enabled=self._autosave.enabled, autosave_eligible=autosave_exclusion is None,
+            autosave_exclusion=autosave_exclusion,
         )
 
     def _on_end_committed(self, previous_state: GameState, result: MatchResult) -> None:
@@ -248,16 +279,18 @@ class GameController:
         if QThread.currentThread() != self._gui_thread:
             raise RuntimeError("終局棋譜は対局を管理するスレッドで取得してください。")
         key = (self._series_id, match.match_id)
-        eligible = self._autosave_eligible(previous_state, result.reason)
-        self._game_result = self._capture_game_result(result, autosave_eligible=eligible)
+        exclusion = self._autosave_exclusion(previous_state, result.reason)
+        self._game_result = self._capture_game_result(result, autosave_exclusion=exclusion)
         if self._terminal_capture is not None and self._terminal_capture.key == key:
             return
-        save = self._on_autosave is not None and eligible
+        save = self._on_autosave is not None and exclusion is None
         archive = result.adjudication is not None and result.adjudication.restarts
         if not save and not archive:
             return
         boundary = match.battle_start
-        plies = max(0, len(self.position.move_history) - boundary.history_boundary) if boundary else 0
+        plies = len(self.position.move_history)
+        if self.position.phase == "対局":
+            plies = max(0, plies - boundary.history_boundary) if boundary else 0
         ended_at = datetime.now()
         capture = None
         error = None
@@ -265,7 +298,7 @@ class GameController:
             # Keep the existing archive usable even if the KI2 export limit is exceeded.
             if not archive and plies > MAX_PLIES:
                 raise Ki2SaveError(Ki2SaveErrorKind.LIMIT, "capture", f"棋譜は最大{MAX_PLIES}手です。", field="plies")
-            capture = self._capture_record()
+            capture = self._capture_full_record()
         except Ki2SaveError as exc:
             error = exc.diagnostic
         except Exception as exc:
@@ -287,8 +320,8 @@ class GameController:
         if (self._closing or self._switching_match or match.capture_busy
                 or match.state is GameState.PREPARING or self._after_reap is not None):
             return "対局状態の更新完了後に保存をやり直してください。"
-        if match.position.phase != "対局":
-            return "配置が完了していないため、棋譜を保存できません。"
+        if match.position.phase == "配置" and match.placement_origin_id is None:
+            return "配置前局面からの確定履歴を確認できないため、保存できません。"
         return None
 
     def save_name_parts(self) -> tuple:
@@ -616,7 +649,8 @@ class GameController:
             self._series_id, match._match_id, freeze_settings(settings), match.end_settings,
             tuple(match.position.move_history), match.result,
             (remaining["black"], remaining["white"]) if remaining is not None else None,
-            terminal.captured if terminal else None, terminal.error if terminal else None,
+            terminal.captured if terminal and isinstance(terminal.captured, CapturedGameRecord) else None,
+            terminal.error if terminal else None,
         ))
         if match.end_settings.automatic_restart:
             self._automatic_restarts += 1

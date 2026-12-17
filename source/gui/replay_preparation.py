@@ -8,10 +8,14 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from source.kifu.replay import PreparedReplay, ReplaySource, prepare_replay
 from source.kifu.ki2_reader import load_ki2
+from source.kifu.placement_file import PLACEMENT_SUFFIX, load_placement_file
 
 
 def _load_and_prepare(path: Path, cancel: Event) -> PreparedReplay:
-    loaded = load_ki2(path, cancelled=cancel.is_set)
+    if path.suffix.casefold() == PLACEMENT_SUFFIX:
+        loaded = load_placement_file(path, cancelled=cancel.is_set)
+    else:
+        loaded = load_ki2(path, cancelled=cancel.is_set)
     return prepare_replay(loaded, cancelled=cancel.is_set)
 
 

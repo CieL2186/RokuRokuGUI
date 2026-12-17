@@ -8,6 +8,7 @@ import re
 from source.core import rules
 from source.core.move import Move
 from source.core.position import Position
+from source.kifu.model import PlacementMove
 
 
 _SIDES = {"▲": "black", "△": "white"}
@@ -191,6 +192,15 @@ def _format_direction(origins: tuple[_Origin, ...], origin: _Origin) -> str:
     raise Ki2AmbiguousMoveError("この着手の移動元をKI2表記で区別できません。")
 
 
+def _square_text(square: str) -> str:
+    file, rank = square
+    return _FILES[int(file) - 1] + _RANKS[ord(rank) - ord("a")]
+
+
+def format_placement(move: PlacementMove) -> str:
+    return _SIDE_SYMBOLS[move.side] + _square_text(move.to_square) + _PIECE_NAMES[move.piece]
+
+
 def format_move(
     position: Position, move: Move, previous_to: str | None = None, *,
     show_nonpromotion: bool = False,
@@ -222,8 +232,7 @@ def format_move(
     if move.to_square == previous_to:
         target = "同" if suffix else "同　"
     else:
-        file, rank = move.to_square
-        target = _FILES[int(file) - 1] + _RANKS[ord(rank) - ord("a")]
+        target = _square_text(move.to_square)
     side = position.get_side_to_move()
     text = _SIDE_SYMBOLS[side] + target + _PIECE_NAMES[piece] + suffix
     # Reuse the same candidates before applying the move. This also checks the

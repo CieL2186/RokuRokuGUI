@@ -21,8 +21,10 @@ _HAND_PIECES = "PLNSGBRK"
 class Position:
     """局面データと基本操作を管理する。"""
 
-    def __init__(self) -> None:
-        self._keep_undo = True
+    def __init__(self, *, keep_undo: bool = True) -> None:
+        if type(keep_undo) is not bool:
+            raise ValueError("待った履歴を保持するかは真偽値で指定してください。")
+        self._keep_undo = keep_undo
         self.board: dict[str, str | None] = self.create_empty_board()
         self.side_to_move: str = "black"
         self.phase: str = "配置"

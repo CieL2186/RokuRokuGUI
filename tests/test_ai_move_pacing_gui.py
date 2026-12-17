@@ -6,9 +6,9 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import destroy_widgets, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.game_controller import AIPlayer
 from source.controller.match_controller import EndReason, GameState
@@ -56,15 +56,13 @@ class AiMovePacingGuiTest(unittest.TestCase):
                         timeouts=EngineTimeouts(stop_ms=250, quit_ms=250))
 
     def wait(self, predicate):
-        deadline = monotonic() + 6
-        while not predicate() and monotonic() < deadline:
-            QTest.qWait(5)
-        self.assertTrue(predicate(), "Qt処理の完了待ちが時間切れ")
+        self.assertTrue(wait_for_qt(predicate, seconds=6), "Qt処理の完了待ちが時間切れ")
 
     def close(self):
         with patch.object(self.actions.dialogs, "choose_exit", return_value="cancel"):
             self.window.close()
             self.wait(lambda: not self.window.isVisible() and not self.game._engines and not self.actions.saves.busy)
+        self.addCleanup(destroy_widgets, self.window, self.window.debug_window)
         timer = self.game._ai_move_timer
         if timer is not None:
             self.assertFalse(timer.isActive())

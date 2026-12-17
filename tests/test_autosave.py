@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from qt_test_support import run_events_for
 from source.controller.end_settings import Adjudication
 from source.controller.match_clock import ClockResult
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult
@@ -555,7 +555,7 @@ class AutosaveTest(unittest.TestCase):
 
     def _assert_exit_review_open(self):
         self.wait(lambda: not self.saves.busy and self.actions.saving is None)
-        QTest.qWait(80)  # Let any scheduled close event run.
+        run_events_for(80)  # Let any scheduled close event run.
         self.assertTrue(self.window.isVisible())
         self.assertTrue(self.window.exit_save_review)
         self.assertTrue(self.window._autosave_details.isVisible())
@@ -673,7 +673,7 @@ class AutosaveTest(unittest.TestCase):
         self.wait(entered.is_set)
         with patch.object(self.actions.dialogs, "confirm", return_value=True) as confirm:
             self.window._autosave_details.leave.click()
-            QTest.qWait(120)  # The close timer may poll while cancellation is pending.
+            run_events_for(120)  # The close timer may poll while cancellation is pending.
             self.assertTrue(self.window.isVisible())
             release.set()
             self._assert_exit_clean()

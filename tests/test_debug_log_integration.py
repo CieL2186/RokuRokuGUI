@@ -2,14 +2,13 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import enumerate as threads
-from time import monotonic
 import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import destroy_widgets, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import EndReason, GameState
 from source.core.move import Move
@@ -90,15 +89,13 @@ class DebugLogIntegrationTest(unittest.TestCase):
         return worker
 
     def wait(self, predicate):
-        deadline = monotonic() + 7
-        while not predicate() and monotonic() < deadline:
-            QTest.qWait(5)
-        self.assertTrue(predicate(), "Qt処理の完了待ちが時間切れ")
+        self.assertTrue(wait_for_qt(predicate, seconds=7), "Qt処理の完了待ちが時間切れ")
 
     def close(self):
         with patch.object(self.actions.dialogs, "choose_exit", return_value="wait"):
             self.window.close()
             self.wait(lambda: not self.window.isVisible() and not self.game._engines and not self.actions.saves.busy)
+        self.addCleanup(destroy_widgets, self.window, self.debug)
         self.assertFalse(self.debug._drain_timer.isActive())
         self.assertFalse(self.debug.inbox.enabled)
         self.assertEqual(self.debug.inbox.stats()[0], 0)
@@ -202,6 +199,7 @@ class DebugLogIntegrationTest(unittest.TestCase):
         limits = DebugLogLimits(waiting_rows=50, retained_rows=40)
         window = DebugWindow(limits)
         window.mode_combo.setCurrentIndex(window.mode_combo.findData("chronological"))
+        self.addCleanup(destroy_widgets, window)
         self.addCleanup(window.close)
         self.addCleanup(window.shutdown)
         window.show()

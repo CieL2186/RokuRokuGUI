@@ -1,7 +1,6 @@
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +9,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractSlider, QApplication, QPlainTextEdit
 
+from qt_test_support import destroy_widgets, wait_for_qt
 from source.controller.match_controller import GameState
 from source.core.move import Move
 from source.debug_log import DebugLogLimits, LogContext, LogDirection, LogEngine, LogKind, LogSeat
@@ -55,6 +55,7 @@ class DebugLogViewTest(unittest.TestCase):
 
     def make_window(self, limits=DebugLogLimits()):
         window = DebugWindow(limits)
+        self.addCleanup(destroy_widgets, window)
         self.addCleanup(window.close)
         self.addCleanup(window.shutdown)
         window.show()
@@ -358,10 +359,7 @@ class DebugLogDuringMatchTest(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
 
         def wait_for(predicate):
-            deadline = monotonic() + 7
-            while not predicate() and monotonic() < deadline:
-                QTest.qWait(5)
-            self.assertTrue(predicate())
+            self.assertTrue(wait_for_qt(predicate, seconds=7))
 
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -411,6 +409,9 @@ class DebugLogDuringMatchTest(unittest.TestCase):
                 with patch.object(actions.dialogs, "choose_exit", return_value="wait"):
                     window.close()
                     wait_for(lambda: not window.isVisible() and not game._engines and not actions.saves.busy)
-                self.assertFalse(debug.isVisible() or debug._drain_timer.isActive())
-                self.assertFalse(list(root.rglob("*.tmp")))
-                app.processEvents()
+                try:
+                    self.assertFalse(debug.isVisible() or debug._drain_timer.isActive())
+                    self.assertFalse(list(root.rglob("*.tmp")))
+                    app.processEvents()
+                finally:
+                    destroy_widgets(window, debug)

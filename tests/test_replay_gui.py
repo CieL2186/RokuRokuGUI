@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
+from qt_test_support import run_events_for
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult, SearchRequest
 from source.core.move import Move
@@ -49,7 +50,7 @@ class ReplayGuiTest(unittest.TestCase):
             self.app.processEvents()
             if condition():
                 return
-            QTest.qWait(5)
+            run_events_for(5)
         self.fail("Timed out waiting for Qt")
 
     def close_window(self):

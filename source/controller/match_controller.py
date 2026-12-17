@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from enum import Enum
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import wraps
 import logging
@@ -31,6 +31,8 @@ class GameState(Enum):
     WAIT_HUMAN = "wait_human"
     WAIT_AI = "wait_ai"
     WAIT_AI_MOVE = "wait_ai_move"
+    PAUSING = "pausing"
+    PAUSED = "paused"
     ENDED = "ended"
 
 
@@ -51,12 +53,25 @@ class SearchRequest:
 
 
 @dataclass(frozen=True)
+class SearchStop:
+    request: SearchRequest
+    generation: int
+
+
+@dataclass(frozen=True)
 class PendingAiMove:
     request: SearchRequest
     move: Move
+    turn_id: int
     revision: int
     phase: str
     due_at: float
+
+
+@dataclass(frozen=True)
+class PausedTurn:
+    previous_state: GameState
+    remaining_wait: float | None
 
 
 class MatchOutcome(Enum):
@@ -96,6 +111,7 @@ class HumanTurn:
     match_id: int
     turn_id: int
     side: str
+    pause_generation: int = 0
 
 
 def _committing_match_state(method):
@@ -148,6 +164,10 @@ class MatchController:
         self._ai_move_due_at: float | None = None
         self._pending_ai_move: PendingAiMove | None = None
         self._cancel_ai_move_timer: Callable[[], None] | None = None
+        self._ai_move_timer_generation = 0
+        self._pause_generation = 0
+        self._paused_turn: PausedTurn | None = None
+        self._stopping_search: SearchStop | None = None
         self._clock_history: list[dict[str, int] | None] = []
         self.repetition_history = RepetitionHistory()
         self.end_settings = EndSettings()
@@ -183,6 +203,14 @@ class MatchController:
         return self._active_search is not None
 
     @property
+    def is_paused(self) -> bool:
+        return self.state in (GameState.PAUSING, GameState.PAUSED)
+
+    @property
+    def stopping_search(self) -> SearchStop | None:
+        return self._stopping_search
+
+    @property
     def is_unstarted(self) -> bool:
         return (self._implicit_start and self.started_at is None and self.result is None
                 and self.state is GameState.WAIT_HUMAN and self.position.phase == "配置"
@@ -214,6 +242,7 @@ class MatchController:
     ) -> None:
         self._ai_move_min_ms = ai_move_min_ms
         self._discard_pending_ai_move()
+        self._clear_pause()
         self._match_id += 1
         self.result = None
         self.end_settings = end_settings
@@ -316,12 +345,93 @@ class MatchController:
             self.state = GameState.WAIT_HUMAN
             player.start_turn(self.position)
         else:
-            self.state = GameState.WAIT_AI
-            self._search_id += 1
-            request = SearchRequest(self._match_id, self._search_id, side)
-            self._active_search = request
+            self._start_ai_search(side, player)
+
+    def _start_ai_search(self, side: str, player, *, resumed: bool = False) -> None:
+        self.state = GameState.WAIT_AI
+        self._search_id += 1
+        request = SearchRequest(self._match_id, self._search_id, side)
+        self._active_search = request
+        player.start_turn(request)
+        if self.is_current_search(request):
+            if resumed:
+                self._trace_ai(request, LogKind.SEARCH_RESTARTED, "同じ局面から探索を開始しました。")
             self._set_status(f"{self._side_label(side)} AIの手番です。")
-            player.start_turn(request)
+
+    def can_pause(self) -> bool:
+        return (not self.capture_busy and not self.is_unstarted
+                and self.state in (GameState.WAIT_HUMAN, GameState.WAIT_AI, GameState.WAIT_AI_MOVE))
+
+    def pause(self) -> bool:
+        if not self.can_pause():
+            return False
+        state = self.state
+        pending = self._pending_ai_move
+        due = pending.due_at if pending is not None else self._ai_move_due_at
+        now = self._now() if due is not None else None
+        clock = self.match_clock
+        if state != GameState.WAIT_AI_MOVE and clock is not None and clock.current_side is not None:
+            if not clock.pause_current_turn(now=now):
+                self._finish_timeout(clock.current_side)
+                return False
+
+        self._pause_generation += 1
+        remaining = max(0.0, due - now) if due is not None and now is not None else None
+        self._paused_turn = PausedTurn(state, remaining)
+        request, self._active_search = self._active_search, None
+        self._stop_ai_move_timer()
+        if request is not None:
+            self._stopping_search = SearchStop(request, self._pause_generation)
+            self.state = GameState.PAUSING
+            self._trace_ai(request, LogKind.SEARCH_CANCELLED_FOR_PAUSE, "旧探索の着手受理を停止しました。")
+            self._set_status("AIの停止処理中です。")
+        else:
+            self.state = GameState.PAUSED
+            if pending is not None:
+                self._trace_ai(pending.request, LogKind.AI_WAIT_PAUSED, pending.move)
+            self._set_status("対局を一時停止しました。")
+        return True
+
+    def complete_pause(self, stop: SearchStop) -> bool:
+        if self.state != GameState.PAUSING or stop != self._stopping_search:
+            return False
+        self._stopping_search = None
+        self.state = GameState.PAUSED
+        self._set_status("対局を一時停止しました。")
+        return True
+
+    def resume(self) -> bool:
+        paused = self._paused_turn
+        if self.state != GameState.PAUSED or paused is None or self.capture_busy:
+            return False
+        self._clear_pause()
+        now = self._now()
+        if paused.previous_state == GameState.WAIT_AI_MOVE:
+            pending = self._pending_ai_move
+            assert pending is not None and paused.remaining_wait is not None
+            pending = replace(pending, due_at=now + paused.remaining_wait)
+            self._pending_ai_move = pending
+            self._ai_move_due_at = pending.due_at
+            self.state = GameState.WAIT_AI_MOVE
+            self._arm_ai_move_timer(pending, now)
+            self._trace_ai(pending.request, LogKind.AI_WAIT_RESUMED, pending.move)
+            self._set_ai_move_waiting_status(pending.request.side)
+            return True
+
+        self._ai_move_due_at = None if paused.remaining_wait is None else now + paused.remaining_wait
+        if self.match_clock is not None:
+            self.match_clock.resume_current_turn(now=now if paused.remaining_wait is not None else None)
+        player = self.current_player()
+        if paused.previous_state == GameState.WAIT_HUMAN:
+            self.state = GameState.WAIT_HUMAN
+            player.start_turn(self.position)
+        else:
+            self._start_ai_search(self.current_side(), player, resumed=True)
+        return True
+
+    def _clear_pause(self) -> None:
+        self._paused_turn = None
+        self._stopping_search = None
 
     def is_current_search(self, request: SearchRequest) -> bool:
         return (
@@ -370,26 +480,34 @@ class MatchController:
 
         self._active_search = None
         self.state = GameState.WAIT_AI_MOVE
-        pending = PendingAiMove(request, move, self._revision, self.position.phase, due_at)
+        pending = PendingAiMove(request, move, self._turn_id, self._revision, self.position.phase, due_at)
         self._pending_ai_move = pending
         self._arm_ai_move_timer(pending, accepted_at)
         self._trace_ai(request, LogKind.WAITING, move)
-        self._set_status(f"{self._side_label(request.side)} AIの着手を反映するまで待機中です。")
+        self._set_ai_move_waiting_status(request.side)
         return True
+
+    def _set_ai_move_waiting_status(self, side: str) -> None:
+        self._set_status(f"{self._side_label(side)} AIの着手を反映するまで待機中です。")
 
     def _arm_ai_move_timer(self, pending: PendingAiMove, now: float) -> None:
         assert self._schedule_ai_move is not None
-        delay_ms = ceil((pending.due_at - now) * 1000)
+        delay_ms = max(0, ceil((pending.due_at - now) * 1000))
+        self._ai_move_timer_generation += 1
+        generation = self._ai_move_timer_generation
         self._cancel_ai_move_timer = self._schedule_ai_move(
-            delay_ms, lambda: self._on_ai_move_due(pending.request),
+            delay_ms, lambda: self._on_ai_move_due(pending.request, generation),
         )
 
-    def _on_ai_move_due(self, request: SearchRequest) -> None:
+    def _on_ai_move_due(self, request: SearchRequest, generation: int) -> None:
+        if generation != self._ai_move_timer_generation:
+            return
         pending = self._pending_ai_move
         if pending is None or pending.request != request:
             return
         if (self.state != GameState.WAIT_AI_MOVE or request.match_id != self._match_id
-                or request.side != self.current_side() or pending.revision != self._revision
+                or request.side != self.current_side() or pending.turn_id != self._turn_id
+                or pending.revision != self._revision
                 or pending.phase != self.position.phase):
             self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERNAL_ERROR,
                                        request.side, "着手待機中に対局局面が変化しました。"))
@@ -407,6 +525,7 @@ class MatchController:
             self._trace_ai(request, LogKind.CANCELLED, pending.move)
 
     def _stop_ai_move_timer(self) -> None:
+        self._ai_move_timer_generation += 1
         cancel = self._cancel_ai_move_timer
         self._cancel_ai_move_timer = None
         if cancel is not None:
@@ -427,7 +546,7 @@ class MatchController:
     def human_turn(self) -> HumanTurn | None:
         if self.state != GameState.WAIT_HUMAN:
             return None
-        return HumanTurn(self._match_id, self._turn_id, self.current_side())
+        return HumanTurn(self._match_id, self._turn_id, self.current_side(), self._pause_generation)
 
     def submit_human_resignation(self, turn: HumanTurn) -> bool:
         if self.human_turn() != turn or self.check_timeout():
@@ -446,7 +565,10 @@ class MatchController:
         self._end_game(MatchResult(winner, reason, side))
 
     def submit_ai_error(self, request: SearchRequest, message: str) -> bool:
-        if not self.is_current_search(request) or self.check_timeout():
+        stopping = self._stopping_search
+        if not self.is_current_search(request) and (stopping is None or request != stopping.request):
+            return False
+        if self.check_timeout():
             return False
 
         self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.ENGINE_ERROR, request.side, message))
@@ -538,7 +660,7 @@ class MatchController:
 
 
     def undo_moves(self, count: int, *, defer_start: bool = False) -> int:
-        if self.state == GameState.PREPARING:
+        if self.state == GameState.PREPARING or self.is_paused:
             return 0
 
         if self.state == GameState.WAIT_AI:
@@ -623,6 +745,7 @@ class MatchController:
         self.result = result
         self._active_search = None
         self.state = GameState.ENDED
+        self._clear_pause()
         self._discard_pending_ai_move()
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()

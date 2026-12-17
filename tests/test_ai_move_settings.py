@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QStyle, QStyleOptionComboBox
 
+from qt_test_support import run_events_for, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import GameState
 from source.core.move import Move
@@ -136,10 +137,7 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
         self.addCleanup(factory.stop)
 
     def wait(self, predicate):
-        deadline = perf_counter() + 6
-        while not predicate() and perf_counter() < deadline:
-            QTest.qWait(5)
-        self.assertTrue(predicate(), "Qt処理の完了待ちが時間切れ")
+        self.assertTrue(wait_for_qt(predicate, seconds=6), "Qt処理の完了待ちが時間切れ")
 
     def close_window(self, window):
         game = window.controller
@@ -215,7 +213,7 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
             self.assertLess(frozen, 1000)
             self.assertIs(clock._turn_now, self.match._now)
             if perf_counter() < due - .05:
-                QTest.qWait(20)
+                run_events_for(20)
                 self.assertEqual(clock.elapsed_ms(), frozen)
                 self.assertEqual(clock.snapshot_remaining(), before)
             self.wait(lambda: len(self.match.position.move_history) == 1)

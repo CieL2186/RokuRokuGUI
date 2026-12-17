@@ -8,6 +8,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QListWidget, QStyle, QStyleOptionViewItem
 
+from qt_test_support import run_events_for
 from source.gui.main_window import MainWindow
 from source.gui.move_list_widget import MoveListWidget
 from source.kifu.ki2_reader import parse_ki2
@@ -143,7 +144,7 @@ class MoveListPaletteTest(unittest.TestCase):
         self.assertTrue(window.request_current_replay())
         deadline = time.monotonic() + 4
         while window._replay is None and time.monotonic() < deadline:
-            QTest.qWait(5)
+            run_events_for(5)
         self.assertIsNotNone(window._replay)
         replay = window.replay_panel.move_list
         before = (replay.currentRow(), replay.verticalScrollBar().value())

@@ -4,7 +4,6 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
-from time import perf_counter
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
+from qt_test_support import run_events_for, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.game_result import GameResult, InterruptionOrigin
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult
@@ -157,10 +157,7 @@ class GameResultGuiTest(unittest.TestCase):
         self.addCleanup(self.close)
 
     def wait(self, predicate, seconds=6):
-        deadline = perf_counter() + seconds
-        while not predicate() and perf_counter() < deadline:
-            QTest.qWait(5)
-        self.assertTrue(predicate(), "Qtの処理待ちが時間切れ")
+        self.assertTrue(wait_for_qt(predicate, seconds=seconds), "Qtの処理待ちが時間切れ")
 
     def close(self):
         with patch.object(self.window.file_actions.dialogs, "choose_exit", return_value="wait"):
@@ -237,7 +234,7 @@ class GameResultGuiTest(unittest.TestCase):
     def test_manual_interrupt_only_opens_from_the_menu(self):
         self.begin()
         self.window.interrupt_match_action.trigger()
-        QTest.qWait(20)
+        run_events_for(20)
         self.assertIs(self.game.game_result.interruption, InterruptionOrigin.MANUAL)
         self.assertFalse(self.dialog_visible())
         self.window.game_result_action.trigger()
@@ -248,7 +245,7 @@ class GameResultGuiTest(unittest.TestCase):
         self.begin()
         with patch.object(self.game, "_on_game_result", wraps=self.game._on_game_result) as notify:
             self.begin()
-            QTest.qWait(20)
+            run_events_for(20)
             self.assertIs(notify.call_args.args[0].interruption, InterruptionOrigin.NEW_GAME)
             self.assertIsNone(self.game.game_result)
             self.assertFalse(self.dialog_visible() or self.window.game_result_action.isEnabled())
@@ -264,7 +261,7 @@ class GameResultGuiTest(unittest.TestCase):
         self.assertEqual(self.window._queued_game_result_key, old.key)
         self.begin({"black_name": "新しい先手"})
         self.window._on_game_result(old)
-        QTest.qWait(20)
+        run_events_for(20)
         self.assertFalse(self.dialog_visible() or self.window.game_result_action.isEnabled())
         self.resign()
         current = self.game.game_result
@@ -287,7 +284,7 @@ class GameResultGuiTest(unittest.TestCase):
         self.app.processEvents()
         self.assertIs(self.app.activeModalWidget(), modal)
         self.resign()
-        QTest.qWait(20)
+        run_events_for(20)
         self.assertFalse(self.dialog_visible() or self.window.game_result_action.isEnabled())
         modal.reject()
         self.wait(self.dialog_visible)
@@ -321,7 +318,7 @@ class GameResultGuiTest(unittest.TestCase):
         self.assertFalse(self.dialog_visible())
         self.assertFalse(self.window.game_result_action.isEnabled())
         self.window.leave_replay()
-        QTest.qWait(20)
+        run_events_for(20)
         self.assertFalse(self.dialog_visible())
         self.window.game_result_action.trigger()
         self.assertTrue(self.dialog_visible())

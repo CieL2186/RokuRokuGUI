@@ -5,7 +5,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, current_thread, enumerate as list_threads
-from time import monotonic
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +13,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
+from qt_test_support import destroy_widgets, wait_for_qt
 from source.controller.match_controller import GameState
 from source.core.move import Move
 from source.debug_log import LogContext, LogKind, LogSeat
@@ -48,15 +48,13 @@ class TestWithQt(unittest.TestCase):
         self.settings = QSettings(str(self.root / "prefs.ini"), QSettings.Format.IniFormat)
 
     def wait(self, predicate):
-        deadline = monotonic() + 7
-        while not predicate() and monotonic() < deadline:
-            QTest.qWait(5)
-        self.assertTrue(predicate(), "Qtの処理待ちが時間切れ")
+        self.assertTrue(wait_for_qt(predicate, seconds=7), "Qtの処理待ちが時間切れ")
 
 
 class DebugLogPreferencesGuiTest(TestWithQt):
     def standalone(self):
         window = DebugWindow(settings=self.settings)
+        self.addCleanup(destroy_widgets, window)
         self.addCleanup(window.close)
         self.addCleanup(window.shutdown)
         window.show()
@@ -166,6 +164,7 @@ w.close()
         self.settings.setValue("debugLog/follow", False)
         self.settings.setValue("debugLog/mode", "chronological")
         restored = DebugWindow(settings=self.settings)
+        self.addCleanup(destroy_widgets, restored)
         self.addCleanup(restored.close)
         self.addCleanup(restored.shutdown)
         restored.append_log("最初に開く前のログ")
@@ -201,6 +200,7 @@ class DebugLogOutputGuiTest(TestWithQt):
     def setUp(self):
         super().setUp()
         self.window = DebugWindow(settings=self.settings)
+        self.addCleanup(destroy_widgets, self.window)
         self.addCleanup(self.window.close)
         self.addCleanup(self.window.shutdown)
         self.window.show()
@@ -329,6 +329,7 @@ class DebugLogCombinedGuiTest(TestWithQt):
         with patch.object(self.actions.dialogs, "choose_exit", return_value="wait"):
             self.window.close()
             self.wait(lambda: not self.window.isVisible() and not self.game._engines and not self.actions.saves.busy)
+        self.addCleanup(destroy_widgets, self.window, self.debug)
         self.assertFalse(self.debug.isVisible() or self.debug._drain_timer.isActive())
         self.wait(lambda: not any(thread.name.startswith(("debug-log-save", "ki2-save")) for thread in list_threads()))
         self.assertFalse(list(self.root.rglob("*.tmp")))

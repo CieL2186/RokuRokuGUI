@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, enumerate as threads
-from time import perf_counter
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import run_events_for, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import GameState
 from source.core.move import Move
@@ -63,10 +63,7 @@ class GameResultIntegrationTest(unittest.TestCase):
         self.preferences.sync()
 
     def wait(self, condition):
-        deadline = perf_counter() + 8
-        while not condition() and perf_counter() < deadline:
-            QTest.qWait(5)
-        self.assertTrue(condition(), "GUIの処理待ちが時間切れ")
+        self.assertTrue(wait_for_qt(condition, seconds=8), "GUIの処理待ちが時間切れ")
 
     def start(self, *, battle=True, position=None, **settings):
         if battle and position is None:
@@ -102,7 +99,7 @@ class GameResultIntegrationTest(unittest.TestCase):
         self.assertEqual(self.window._replay.ply, 0)
         self.assertFalse(list(self.root.glob("*.ki2")))
         self.window.leave_replay()
-        QTest.qWait(15)
+        run_events_for(15)
         self.assertFalse(dialog.isVisible())
         self.window.game_result_action.trigger()
         self.assertTrue(dialog.isVisible())
@@ -433,7 +430,7 @@ class GameResultIntegrationTest(unittest.TestCase):
         reopened = QSettings(self.preferences.fileName(), QSettings.Format.IniFormat)
         self.assertFalse(load_show_game_result(reopened))
         self.resign()
-        QTest.qWait(20)
+        run_events_for(20)
         self.assertIsNone(self.window._game_result_dialog)
         self.window.game_result_action.trigger()
         self.popup()
@@ -468,7 +465,7 @@ class GameResultIntegrationTest(unittest.TestCase):
             result = self.game.game_result
             dialog.close_button.click()
             self.window._on_game_result(result)
-            QTest.qWait(20)
+            run_events_for(20)
             self.assertFalse(dialog.isVisible())
 
     def test_confirm_and_automatic_swap_inherit_off_and_pacing(self):
@@ -484,7 +481,7 @@ class GameResultIntegrationTest(unittest.TestCase):
                 self.assertEqual(ask.call_count, int(not automatic))
                 self.assertEqual(self.match._ai_move_min_ms, 2000)
                 self.resign()
-                QTest.qWait(20)
+                run_events_for(20)
                 dialog = self.window._game_result_dialog
                 self.assertTrue(dialog is None or not dialog.isVisible())
                 self.assertFalse(self.game.game_result.auto_display)

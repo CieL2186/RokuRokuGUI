@@ -69,6 +69,9 @@ class MatchClock:
         self._turn_now: Callable[[], float] | None = None
         self._timed_out_side: Side | None = None
         self._frozen_elapsed_ms: int | None = None
+        self._elapsed_before_segment_ns = 0
+        self._paused = False
+        self.turn_resumed = False
 
     def _read_increment_ms(self, settings: dict[str, object], side: Side) -> int:
         ms_key = f"{side}_increment_ms"
@@ -104,6 +107,9 @@ class MatchClock:
                    now: Callable[[], float] | None = None) -> None:
         self._timed_out_side = None
         self._frozen_elapsed_ms = None
+        self._elapsed_before_segment_ns = 0
+        self._paused = False
+        self.turn_resumed = False
         self.current_side = side
         self._turn_now = now or self._now
         self.turn_started_at = (self._turn_now or time.monotonic)() if started_at is None else started_at
@@ -111,11 +117,33 @@ class MatchClock:
     def elapsed_ms(self, *, now: float | None = None) -> int:
         if self._frozen_elapsed_ms is not None:
             return self._frozen_elapsed_ms
-        if self.turn_started_at is None:
-            return 0
+        return self._elapsed_ns(now) // 1_000_000
+
+    def _elapsed_ns(self, now: float | None = None) -> int:
+        if self.turn_started_at is None or self._paused:
+            return self._elapsed_before_segment_ns
         if now is None:
             now = (self._turn_now or time.monotonic)()
-        return int((now - self.turn_started_at) * 1000)
+        # Convert timestamps before subtraction, and keep fractional milliseconds across segments.
+        segment_ns = round(now * 1_000_000_000) - round(self.turn_started_at * 1_000_000_000)
+        return self._elapsed_before_segment_ns + max(0, segment_ns)
+
+    def pause_current_turn(self, *, now: float | None = None) -> bool:
+        """Freeze a running turn if the sampled time is still within its budget."""
+        if self.current_side is None or self._paused or self._frozen_elapsed_ms is not None:
+            return False
+        elapsed_ns = self._elapsed_ns(now)
+        if self.is_current_turn_timeout(elapsed_ms=elapsed_ns // 1_000_000):
+            return False
+        self._elapsed_before_segment_ns = elapsed_ns
+        self._paused = True
+        return True
+
+    def resume_current_turn(self, *, now: float | None = None) -> None:
+        if self._paused:
+            self.turn_started_at = (self._turn_now or time.monotonic)() if now is None else now
+            self._paused = False
+            self.turn_resumed = True
 
     def freeze_current_turn(self, elapsed_ms: int) -> None:
         self._frozen_elapsed_ms = elapsed_ms
@@ -216,3 +244,6 @@ class MatchClock:
         self.turn_started_at = None
         self._turn_now = None
         self._frozen_elapsed_ms = None
+        self._elapsed_before_segment_ns = 0
+        self._paused = False
+        self.turn_resumed = False

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from source.controller.game_controller import GameController
 from source.controller.game_result import GameResult
+from source.controller.match_controller import GameState
 from source.gui.ai_move_preferences import load_ai_move_min_ms, store_ai_move_min_ms
 from source.gui.autosave_preferences import load_autosave_preferences, store_autosave_preferences
 from source.gui.autosave_status import AutosaveDetailsDialog
@@ -196,7 +197,13 @@ class MainWindow(QMainWindow):
         self.match_action = menu_bar.addAction("対局(&G)")
         self.match_action.triggered.connect(self._on_match_clicked)
 
-        self.interrupt_match_action = menu_bar.addAction("対局中断")
+        self.pause_match_action = menu_bar.addAction("一時停止")
+        self.pause_match_action.setEnabled(False)
+        self.pause_match_action.triggered.connect(self._on_pause_match_clicked)
+
+        self.match_operations_menu = menu_bar.addMenu("対局操作")
+        self.match_operations_menu.aboutToShow.connect(self._update_match_actions)
+        self.interrupt_match_action = self.match_operations_menu.addAction("対局を中断して終了")
         self.interrupt_match_action.setEnabled(False)
         self.resign_action = menu_bar.addAction("投了…")
         self.resign_action.setEnabled(False)
@@ -362,6 +369,19 @@ class MainWindow(QMainWindow):
         self.controller.undo_move()
         self._update_match_actions()
 
+    def _on_pause_match_clicked(self) -> None:
+        if not self.pause_match_action.isEnabled() or self._pause_action_blocked():
+            return
+        if self.controller.match_controller.state is GameState.PAUSED:
+            self.controller.resume_match()
+        elif self.controller.match_controller.state is not GameState.PAUSING:
+            self.controller.pause_match()
+        self._update_clock_label()
+
+    def _pause_action_blocked(self) -> bool:
+        return (self._closing_window or self._match_dialog_active or self._rematch_dialog_active
+                or self.file_actions.dialog is not None or QApplication.activeModalWidget() is not None)
+
     def _set_status(self, text: str) -> None:
         full_text = f"状態: {text}"
         self.status_label.setText(full_text)
@@ -374,7 +394,16 @@ class MainWindow(QMainWindow):
     def _update_match_actions(self) -> None:
         controller = self.controller
         pending = controller.rematch_pending
-        self.interrupt_match_action.setText("指し直しを取り消す" if pending else "対局中断")
+        match = controller.match_controller
+        if match.state is GameState.PAUSING:
+            label, enabled = "停止処理中…", False
+        elif match.state is GameState.PAUSED:
+            label, enabled = "対局再開", controller.can_resume_match()
+        else:
+            label, enabled = "一時停止", controller.can_pause_match()
+        self.pause_match_action.setText(label)
+        self.pause_match_action.setEnabled(enabled and not self._pause_action_blocked())
+        self.interrupt_match_action.setText("指し直しを取り消す" if pending else "対局を中断して終了")
         self.interrupt_match_action.setEnabled(controller.can_interrupt_match())
         self.resign_action.setEnabled(controller.human_turn_to_resign() is not None)
         self.replay_match_action.setEnabled(
@@ -384,7 +413,7 @@ class MainWindow(QMainWindow):
         self.open_kifu_action.setEnabled(self.file_actions.open_unavailable() is None)
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
         self.match_action.setEnabled(not self._closing_window)
-        self.undo_button.setEnabled(not self._closing_window)
+        self.undo_button.setEnabled(not self._closing_window and not match.is_paused)
         self._refresh_autosave_status()
         self._refresh_game_result_action()
 

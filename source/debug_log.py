@@ -45,9 +45,31 @@ class LogKind(Enum):
     WAITING = "waiting"
     COMMITTED = "committed"
     CANCELLED = "cancelled"
+    PAUSE_REQUESTED = "pause_requested"
+    PAUSE_COMPLETED = "pause_completed"
+    RESUME_REQUESTED = "resume_requested"
+    RESUME_COMPLETED = "resume_completed"
+    SEARCH_CANCELLED_FOR_PAUSE = "search_cancelled_for_pause"
+    SEARCH_RESTARTED = "search_restarted"
+    AI_WAIT_PAUSED = "ai_wait_paused"
+    AI_WAIT_RESUMED = "ai_wait_resumed"
+    PAUSE_FAILED = "pause_failed"
     ENDED = "ended"
     ERROR = "error"
     OVERSIZED = "oversized"
+
+
+PAUSE_EVENT_LABELS = {
+    LogKind.PAUSE_REQUESTED: "一時停止要求",
+    LogKind.PAUSE_COMPLETED: "停止完了",
+    LogKind.RESUME_REQUESTED: "再開要求",
+    LogKind.RESUME_COMPLETED: "再開完了",
+    LogKind.SEARCH_CANCELLED_FOR_PAUSE: "一時停止による取消",
+    LogKind.SEARCH_RESTARTED: "再開後の探索",
+    LogKind.AI_WAIT_PAUSED: "着手反映待機を停止",
+    LogKind.AI_WAIT_RESUMED: "着手反映待機を再開",
+    LogKind.PAUSE_FAILED: "停止失敗",
+}
 
 
 class LogLoss(Enum):
@@ -331,11 +353,15 @@ class SearchLog:
     partial: bool = False
     latest_boundary: LogKind | None = None
     boundary_ns: int = -1
+    cancelled_for_pause: bool = False
+    restarted: bool = False
 
     def observe(self, entry: LogEntry, retained: bool) -> None:
         self.rows += int(retained)
         self.partial |= not retained or entry.truncated
         self.start_observed |= retained and entry.kind is LogKind.SEARCH
+        self.cancelled_for_pause |= entry.kind is LogKind.SEARCH_CANCELLED_FOR_PAUSE
+        self.restarted |= entry.kind is LogKind.SEARCH_RESTARTED
         if entry.kind in _BOUNDARIES and entry.monotonic_ns >= self.boundary_ns:
             self.latest_boundary = entry.kind
             self.boundary_ns = entry.monotonic_ns
@@ -349,8 +375,10 @@ class TurnLogState(Enum):
     UNKNOWN = "unknown"
 
 
-_IN_PROGRESS = {LogKind.TURN, LogKind.SEARCH, LogKind.BESTMOVE, LogKind.ACCEPTED, LogKind.WAITING}
-_BOUNDARIES = _IN_PROGRESS | {LogKind.COMMITTED, LogKind.CANCELLED, LogKind.ENDED, LogKind.ERROR}
+_IN_PROGRESS = {LogKind.TURN, LogKind.SEARCH, LogKind.BESTMOVE, LogKind.ACCEPTED, LogKind.WAITING,
+                LogKind.AI_WAIT_PAUSED, LogKind.AI_WAIT_RESUMED, LogKind.SEARCH_RESTARTED}
+_BOUNDARIES = _IN_PROGRESS | {LogKind.COMMITTED, LogKind.CANCELLED, LogKind.ENDED, LogKind.ERROR,
+                             LogKind.PAUSE_FAILED, LogKind.SEARCH_CANCELLED_FOR_PAUSE}
 
 
 class DebugLogBook:

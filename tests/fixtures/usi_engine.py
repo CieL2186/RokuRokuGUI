@@ -54,10 +54,13 @@ for line in sys.stdin:
     elif command.startswith("go "):
         print(f"info string searching {command} pid={os.getpid()}", flush=True)
         print("bestmove K*1f", file=sys.stderr, flush=True)
+        if mode == "battle_first_move":
+            print("bestmove 6e6d", flush=True)
+            continue
         if mode in ("impasse_black", "impasse_white", "impasse_white_ignore_quit"):
             print("bestmove " + ("6b5b" if mode == "impasse_black" else "1e2e"), flush=True)
             continue
-        if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit", "stop_resign"):
+        if mode in ("no_search", "hold", "no_stop", "stop_reply_then_exit", "stop_resign", "gated_stop", "exit_on_stop"):
             continue
         if mode in ("resign", "resign_exit", "gated_resign_exit", "win", "out_of_board", "illegal"):
             if mode == "gated_resign_exit":
@@ -98,6 +101,12 @@ for line in sys.stdin:
         if mode == "move_then_exit":
             break
     elif command == "stop":
+        if mode == "exit_on_stop":
+            os._exit(7)
+        if mode == "gated_stop":
+            wait_for_release()
+            print("bestmove K*1f", flush=True)
+            mode = "normal"
         if mode == "stop_resign":
             print("bestmove resign", flush=True)
         if mode in ("hold", "no_search", "stop_reply_then_exit"):

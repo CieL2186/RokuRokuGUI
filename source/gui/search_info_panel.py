@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
-from threading import Event
-
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
@@ -11,8 +7,9 @@ from PySide6.QtWidgets import (
 )
 
 from source.controller.match_search_info import MatchSearchResult, MatchSearchSnapshot, SearchStatus
-from source.engine.search_info import SearchContext, SearchSample
+from source.engine.search_info import SearchSample
 from source.gui.evaluation_graph import EvaluationGraph, EvaluationGraphData
+from source.gui.pv_conversion import PVConversion, PVRequest
 from source.gui.search_info_text import SIDE_NAMES, engine_name, score_text, target_text
 from source.kifu.pv import PrincipalVariation, format_principal_variation
 
@@ -29,35 +26,6 @@ _STATUS_NAMES = {
 _END_NAMES = {"timeout": "時間切れ", "engine_error": "エンジン異常", "illegal_move": "不正着手",
               "internal_error": "内部異常", "interrupted": "対局中断", "checkmate": "詰み",
               "resignation": "投了"}
-
-
-@dataclass(frozen=True, slots=True)
-class _PVRequest:
-    context: SearchContext
-    tokens: tuple[str, ...]
-    truncated: bool
-
-
-@dataclass(slots=True)
-class _PVJob:
-    requests: dict[str, _PVRequest]
-    cancel: Event
-    future: Future[dict[str, PrincipalVariation]]
-
-
-def _convert_requests(requests: dict[str, _PVRequest], cancel: Event) -> dict[str, PrincipalVariation]:
-    results = {}
-    for side, request in requests.items():
-        if cancel.is_set():
-            break
-        try:
-            converted = format_principal_variation(request.context, request.tokens, truncated=request.truncated,
-                                                   cancelled=cancel.is_set)
-        except Exception:
-            converted = PrincipalVariation((), (), "PVの変換中にエラーが発生しました。元のUSIを確認してください。")
-        if converted is not None:
-            results[side] = converted
-    return results
 
 
 class _SummaryLabel(QLabel):
@@ -114,11 +82,8 @@ class SearchInfoPanel(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pv-notation")
-        self._active: _PVJob | None = None
-        self._converted: dict[str, tuple[_PVRequest, PrincipalVariation]] = {}
+        self._pv = PVConversion("pv-notation", lambda *args, **kwargs: format_principal_variation(*args, **kwargs))
         self._rendered_details: dict[str, str] = {}
-        self._closed = False
         self._expanded_graph: EvaluationGraph | None = None
         self._dialog: QDialog | None = None
 
@@ -253,18 +218,14 @@ class SearchInfoPanel(QWidget):
         super().hideEvent(event)
 
     def _cancel_conversion(self) -> None:
-        if self._active is not None:
-            self._active.cancel.set()
-        self._converted.clear()
+        self._pv.cancel()
 
     @property
     def busy(self) -> bool:
-        return self._active is not None and not self._active.future.done()
+        return self._pv.busy
 
     def shutdown(self) -> None:
-        self._closed = True
-        self._cancel_conversion()
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        self._pv.shutdown()
         self.hide()
 
     def refresh(self, snapshot: MatchSearchSnapshot, engines: dict[str, str], idle_status: str) -> None:
@@ -308,12 +269,11 @@ class SearchInfoPanel(QWidget):
                 primary = _primary(result)
                 pv = primary.latest_pv if primary is not None else None
                 if pv is not None and pv.info.pv:
-                    requests[side] = _PVRequest(result.update.snapshot.context, pv.info.pv, pv.info.pv_truncated)
+                    requests[side] = PVRequest(result.update.snapshot.context, pv.info.pv, pv.info.pv_truncated)
 
-        self._update_conversions(requests)
+        conversions = self._pv.update(requests)
         for side, result in results.items():
-            cached = self._converted.get(side)
-            converted = cached[1] if cached is not None else None
+            converted = conversions.get(side)
             text = self._detail_text(result, snapshot.end_reason, converted)
             if text != self._rendered_details.get(side):
                 editor = self.info_texts[side]
@@ -375,25 +335,3 @@ class SearchInfoPanel(QWidget):
         if originals:
             lines.extend(("\n元のUSI", *originals))
         return "\n".join(lines)
-
-    def _update_conversions(self, requests: dict[str, _PVRequest]) -> None:
-        self._converted = {side: cached for side, cached in self._converted.items()
-                           if requests.get(side) == cached[0]}
-        job = self._active
-        if job is not None:
-            if job.future.done():
-                self._active = None
-                if not job.cancel.is_set() and not job.future.cancelled():
-                    for side, converted in job.future.result().items():
-                        request = job.requests[side]
-                        if requests.get(side) == request:
-                            self._converted[side] = request, converted
-            elif not any(side in requests and requests[side].context is request.context
-                         for side, request in job.requests.items()):
-                job.cancel.set()
-        if self._active is not None or self._closed:
-            return
-        todo = {side: request for side, request in requests.items() if side not in self._converted}
-        if todo:
-            cancel = Event()
-            self._active = _PVJob(todo, cancel, self._executor.submit(_convert_requests, todo, cancel))

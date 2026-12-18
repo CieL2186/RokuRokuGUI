@@ -15,6 +15,7 @@ _MAX_INFO_INTEGER = (1 << 63) - 1
 
 class ResponseKind(Enum):
     ID = "id"
+    OPTION = "option"
     USI_OK = "usiok"
     READY_OK = "readyok"
     BEST_MOVE = "bestmove"
@@ -33,6 +34,17 @@ class USIIdentity:
     name: str | None = None
     author: str | None = None
     version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MultiPVOption:
+    name: str
+    default: int
+    minimum: int
+    maximum: int
+
+    def select(self, requested: int) -> int:
+        return max(1, self.minimum, min(requested, self.maximum, MAX_SEARCH_CANDIDATES))
 
 
 class BestMoveKind(Enum):
@@ -149,6 +161,21 @@ class USIParser:
         if re.search(r"[\x00-\x1f\x7f-\x9f\ufffd]|[A-Za-z]:[\\/]|\\\\|(?:^|\s)/\S", value):
             return None
         return field, value
+
+    @staticmethod
+    def parse_multipv_option(text: str) -> MultiPVOption | None:
+        match = re.fullmatch(
+            r"name (MultiPV) type spin default ([+-]?[0-9]{1,19}) min ([+-]?[0-9]{1,19}) max ([+-]?[0-9]{1,19})",
+            " ".join(text.split()), re.IGNORECASE | re.ASCII,
+        )
+        if match is None:
+            return None
+        name = match[1]
+        default, minimum, maximum = map(int, match.groups()[1:])
+        if (-_MAX_INFO_INTEGER <= minimum <= default <= maximum <= _MAX_INFO_INTEGER
+                and minimum <= MAX_SEARCH_CANDIDATES and maximum >= 1):
+            return MultiPVOption(name, default, minimum, maximum)
+        return None
 
     @staticmethod
     def parse_info(text: str) -> USISearchInfo | None:

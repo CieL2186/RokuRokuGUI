@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from source.controller.match_controller import EndReason, GameState
 from source.core.move import Move
 from source.debug_log import DebugLogLimits, LogKind, LogLoss, LogSeat, TurnLogState
 from source.engine.ai_worker import AIWorker, EngineTimeouts
+from source.engine.usi_parser import ResponseKind
 from source.engine.usi_process import STDERR_LINE_LIMIT, STDOUT_LINE_LIMIT, USIProcess
 from source.gui.debug_window import DebugWindow
 from source.gui.kifu_dialogs import SaveChoice
@@ -67,7 +69,8 @@ class DebugLogIntegrationTest(unittest.TestCase):
         self.modes = {}
         self.players = []
         self.legacy = []
-        self.analyses = []
+        self.info_signals = []
+        self.received_info = Counter()
         factory = patch("source.controller.game_controller.AIWorker", self.worker)
         factory.start()
         self.addCleanup(factory.stop)
@@ -82,10 +85,16 @@ class DebugLogIntegrationTest(unittest.TestCase):
                           timeouts=EngineTimeouts(stop_ms=250, quit_ms=250))
         worker.debug_log.connect(self.legacy.append, Qt.ConnectionType.DirectConnection)
 
-        def on_info(_request, info):
-            if info in ("depth 3", "depth 4"):
-                self.analyses.append(info)
-        worker.info.connect(on_info, Qt.ConnectionType.DirectConnection)
+        worker.info.connect(lambda _request, info: self.info_signals.append(info),
+                            Qt.ConnectionType.DirectConnection)
+        handle_response = worker._handle_response
+
+        def observe(response):
+            if response.kind is ResponseKind.INFO:
+                self.received_info[response.text] += 1
+            handle_response(response)
+
+        worker._handle_response = observe
         return worker
 
     def wait(self, predicate):
@@ -153,7 +162,8 @@ class DebugLogIntegrationTest(unittest.TestCase):
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
                 self.debug.clear()
-                self.analyses.clear()
+                self.info_signals.clear()
+                self.received_info.clear()
                 self.debug.set_recording(enabled)
                 self.assertEqual(self.debug._drain_timer.isActive(), enabled)
                 if enabled:
@@ -162,8 +172,11 @@ class DebugLogIntegrationTest(unittest.TestCase):
                 self.start("flood")
                 self.wait(lambda: self.match.state is GameState.WAIT_HUMAN)
                 self.assertEqual(self.match.position.move_history, [FIRST_MOVE])
-                self.assertEqual(self.analyses.count("depth 3"), 2500)
-                self.assertEqual(self.analyses.count("depth 4"), 1)
+                result = self.game.search_info_snapshot().black.previous
+                self.assertEqual(self.received_info["depth 3"], 2500)
+                self.assertEqual(self.received_info["depth 4"], 1)
+                self.assertEqual(result.update.snapshot.progress.depth, 4)
+                self.assertEqual(self.info_signals, [])
                 self.assertFalse(self.legacy)
                 if enabled:
                     self.debug._drain_timer.start()

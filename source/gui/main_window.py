@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -39,6 +40,8 @@ from source.gui.kifu_io import KifuFileActions
 from source.gui.kifu_save_manager import AUTOSAVE_LIMIT, AutoSaveState
 from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
+from source.gui.evaluation_graph import EvaluationGraphData
+from source.gui.search_info_panel import SearchInfoPanel
 from source.core.move import Move
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
 from source.kifu.ki2_reader import Ki2LoadResult
@@ -120,6 +123,11 @@ class MainWindow(QMainWindow):
         self._match_dialog_active = False
         self._rematch_dialog_active = False
         self._closing_window = False
+        self._search_view_identity: tuple[int, int] | None = None
+        self._search_visible = False
+        self._last_search_panel_height: int | None = None
+        self._search_graph_key: tuple | None = None
+        self._search_graph_data: EvaluationGraphData | None = None
         self._game_result_dialog: GameResultDialog | None = None
         self._game_result_key: tuple[int, int] | None = None
         self._queued_game_result_key: tuple[int, int] | None = None
@@ -149,6 +157,10 @@ class MainWindow(QMainWindow):
         self.debug_window = DebugWindow(settings=self.file_actions.dialogs.settings)
         self._setup_menu()
 
+        self._search_timer = QTimer(self)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(self._refresh_search_panel)
+        self.search_panel.refresh_requested.connect(self._refresh_search_panel)
         self.clock_timer = QTimer(self)
         self.clock_timer.timeout.connect(self._update_clock_label)
         self.clock_timer.start(200)
@@ -214,6 +226,9 @@ class MainWindow(QMainWindow):
 
         self.debug_action = view_menu.addAction("デバッグウィンドウ(&D)")
         self.debug_action.triggered.connect(self._show_debug_window)
+        self.search_info_action = view_menu.addAction("AIの探索情報")
+        self.search_info_action.setCheckable(True)
+        self.search_info_action.toggled.connect(self._toggle_search_panel)
 
         self.flip_board_action = view_menu.addAction("手番表示反転(&F)")
         self.flip_board_action.setCheckable(True)
@@ -226,13 +241,17 @@ class MainWindow(QMainWindow):
         self.game_result_action.triggered.connect(self._show_game_result_from_menu)
 
     def _setup_ui(self) -> None:
-        central_widget = QWidget()
-        self.setCentralWidget(central_widget)
+        self.search_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.search_splitter.setChildrenCollapsible(False)
+        self.search_splitter.setHandleWidth(6)
+        self.setCentralWidget(self.search_splitter)
+        play_area = QWidget()
+        self.search_splitter.addWidget(play_area)
 
         root_layout = QHBoxLayout()
         root_layout.setContentsMargins(8, 8, 8, 8)
         root_layout.setSpacing(10)
-        central_widget.setLayout(root_layout)
+        play_area.setLayout(root_layout)
 
         right_panel = QWidget()
         right_panel.setFixedWidth(230)
@@ -284,6 +303,11 @@ class MainWindow(QMainWindow):
 
         root_layout.addWidget(self.board_display_group, stretch=1)
         root_layout.addWidget(right_panel, stretch=0)
+
+        self.search_panel = SearchInfoPanel()
+        self.search_splitter.addWidget(self.search_panel)
+        self.search_splitter.setStretchFactor(0, 1)
+        self.search_splitter.setStretchFactor(1, 0)
 
     def _setup_promotion_widget(self) -> None:
         self.promotion_widget = QFrame(self.board_widget)
@@ -415,8 +439,81 @@ class MainWindow(QMainWindow):
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
         self.match_action.setEnabled(not self._closing_window)
         self.undo_button.setEnabled(not self._closing_window and not match.is_paused)
+        self._sync_search_panel()
         self._refresh_autosave_status()
         self._refresh_game_result_action()
+
+    def _search_ai_players(self) -> dict:
+        match = self.controller.match_controller
+        return {side: player for side, player in (("black", match.black_player), ("white", match.white_player))
+                if player is not None and not player.is_human}
+
+    def _toggle_search_panel(self, checked: bool) -> None:
+        self._search_visible = checked
+        self._sync_search_panel()
+        self._refresh_search_panel()
+
+    def _sync_search_panel(self) -> None:
+        identity = self.controller.search_view_identity
+        players = self._search_ai_players()
+        if identity != self._search_view_identity:
+            self._search_view_identity = identity
+            self._search_visible = len(players) == 2
+            self._search_graph_key = None
+            self._search_graph_data = None
+            self.search_panel.reset_match()
+        available = bool(players) and self._replay is None and not self._closing_window
+        visible = available and self._search_visible
+        with QSignalBlocker(self.search_info_action):
+            self.search_info_action.setEnabled(available)
+            self.search_info_action.setChecked(visible)
+        if visible and self.search_panel.isHidden():
+            self.search_panel.show()
+            usable = self.search_splitter.contentsRect().height() - self.search_splitter.handleWidth()
+            height = self._last_search_panel_height or round(usable * 0.28)
+            self.search_splitter.setSizes([max(1, usable - height), max(1, height)])
+        elif not visible and not self.search_panel.isHidden():
+            height = self.search_splitter.sizes()[1]
+            if height > 0:
+                self._last_search_panel_height = height
+            self.search_panel.hide()
+        if visible and not self._search_timer.isActive():
+            self._search_timer.start()
+        elif not visible:
+            self._search_timer.stop()
+            self._release_search_graph()
+
+    def _release_search_graph(self) -> None:
+        if self._search_graph_key is not None:
+            self._search_graph_key = None
+            self._search_graph_data = None
+            self.search_panel.clear_graph()
+
+    def _refresh_search_panel(self) -> None:
+        if not hasattr(self, "controller"):
+            return
+        if not self.search_panel.isVisible() or self._closing_window:
+            self._release_search_graph()
+            return
+        match = self.controller.match_controller
+        players = self._search_ai_players()
+        engines = {}
+        for side, player in players.items():
+            identity = player.identity_for_match(match.match_id)
+            engines[side] = (identity.name if identity else None) or Path(player.engine_path).name
+        idle = {GameState.PREPARING: "エンジン準備中", GameState.ENDED: "終局"}.get(match.state, "手番待ち")
+        self.search_panel.refresh(self.controller.search_info_snapshot(), engines, idle)
+        if self.search_panel.wants_graph:
+            boundary = match.battle_start.history_boundary if match.battle_start is not None else None
+            plies = len(match.position.move_history)
+            key = (match.match_id, match.undo_generation, plies, boundary, tuple(engines))
+            if key != self._search_graph_key:
+                self._search_graph_key = key
+                self._search_graph_data = EvaluationGraphData(self.controller.evaluation_history(),
+                                                             plies, boundary, tuple(engines))
+            self.search_panel.refresh_graph(self._search_graph_data)
+        else:
+            self._release_search_graph()
 
     def _can_show_game_result(self) -> bool:
         return (self.isVisible() and not self._closing_window and self._replay is None
@@ -863,6 +960,8 @@ class MainWindow(QMainWindow):
             self.debug_window.begin_shutdown()
             self._close_discard = self.file_actions._exit_mode == "cancel"
             self.clock_timer.stop()
+            self._search_timer.stop()
+            self.search_panel.shutdown()
             self._match_action_refresh.stop()
             self._cancel_replay_request()
             self._replay = None
@@ -889,7 +988,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
-        if self.controller.drain_ai_turns() or self._replay_preparation.busy or saves.busy or self.debug_window.export_busy:
+        if (self.controller.drain_ai_turns() or self._replay_preparation.busy or self.search_panel.busy
+                or saves.busy or self.debug_window.export_busy):
             event.ignore()
             if not self._close_retry.isActive():
                 self._close_retry.start(50)

@@ -9,13 +9,15 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from source.controller.match_controller import SearchRequest, SearchStop
 from source.debug_log import DebugLogInbox, LogContext, LogDirection, LogKind
+from source.engine.search_info import CompleteInfoBuffer, SearchInfoAccumulator, SearchMailbox, SearchUpdate
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
-from source.engine.usi_parser import BestMoveKind, ResponseKind, USIIdentity, USIParser, USIResponse
+from source.engine.usi_parser import BestMoveKind, BestMoveResponse, ResponseKind, USIIdentity, USIParser, USIResponse
 from source.engine.usi_process import USIProcess
 
 
 MAX_QT_TIMER_MS = 2_147_483_647
 NS_PER_MS = 1_000_000
+_SEARCH_INFO_FLUSH_MS = 20
 _REPLY_LOG_KINDS = {
     ResponseKind.ID: LogKind.PROTOCOL,
     ResponseKind.USI_OK: LogKind.PROTOCOL,
@@ -55,6 +57,7 @@ class EngineSearch:
     response_timeout_ms: int | None = None
     debug_context: LogContext | None = None
     cancellation: Event | None = None
+    info_mailbox: SearchMailbox | None = None
 
     @property
     def cancelled(self) -> bool:
@@ -93,6 +96,10 @@ class AIWorker(QObject):
         self._pause_stop: SearchStop | None = None
         self._closing_requested = closing_requested
         self._active_search: EngineSearch | None = None
+        self._search_info: SearchInfoAccumulator | None = None
+        self._info_buffer = CompleteInfoBuffer()
+        self._info_timer: QTimer | None = None
+        self._legacy_info_sent = False
         self._resignation_reported = False
         self._closing = False
         self._gameover_result: str | None = None
@@ -132,6 +139,10 @@ class AIWorker(QObject):
         self._deadline.setSingleShot(True)
         self._deadline.setTimerType(Qt.TimerType.PreciseTimer)
         self._deadline.timeout.connect(self._on_timeout)
+        self._info_timer = QTimer(self)
+        self._info_timer.setSingleShot(True)
+        self._info_timer.setInterval(_SEARCH_INFO_FLUSH_MS)
+        self._info_timer.timeout.connect(self._flush_search_info)
 
         self._process.started.connect(self._on_started)
         self._process.stdout_line.connect(self._on_stdout)
@@ -160,6 +171,7 @@ class AIWorker(QObject):
             return
 
         self._active_search = search
+        self._legacy_info_sent = False
         self._resignation_reported = False
         self._transition(EngineState.SEARCHING)
         if self._records_debug and search.debug_context is not None:
@@ -176,6 +188,8 @@ class AIWorker(QObject):
         if search.cancelled:
             self._complete_search(search.request)
             return
+        if search.info_mailbox is not None:
+            self._search_info = SearchInfoAccumulator(search.info_mailbox.context)
         if not self._send(search.go_command):
             return
 
@@ -226,6 +240,7 @@ class AIWorker(QObject):
     def _complete_search(self, request: SearchRequest) -> None:
         self._last_completed_request = request
         self._active_search = None
+        self._release_search_info()
         self._transition(EngineState.READY)
 
     def _complete_pause(self, stop: SearchStop) -> None:
@@ -302,9 +317,15 @@ class AIWorker(QObject):
 
     @Slot(str)
     def _on_stdout(self, line: str) -> None:
-        if line and self._legacy_debug:
-            self.debug_log.emit(f"[{self.side}] < {line}")
         response = USIParser.parse(line)
+        if line and self._legacy_debug:
+            search = self._active_search
+            live_info = (response.kind is ResponseKind.INFO and search is not None
+                         and search.info_mailbox is not None)
+            if not live_info or not self._legacy_info_sent:
+                self.debug_log.emit(f"[{self.side}] < {line}")
+            if live_info:
+                self._legacy_info_sent = True
         capture = self._debug_inbox.capture_token if self._debug_inbox is not None else None
         context = self._search_debug_context() if capture and capture[0] and line else None
         if context is not None:
@@ -335,7 +356,39 @@ class AIWorker(QObject):
         ):
             self._on_bestmove(response.text)
         elif response.kind == ResponseKind.INFO and self.state == EngineState.SEARCHING:
-            self.info.emit(self._active_search.request, response.text)
+            if self._active_search.info_mailbox is None:
+                self.info.emit(self._active_search.request, response.text)
+            elif self._search_info is not None and not self._active_search.cancelled and not (
+                self._closing_requested is not None and self._closing_requested.is_set()
+            ):
+                if self._info_buffer.offer(response.text):
+                    if not self._info_timer.isActive():
+                        self._info_timer.start()
+                else:
+                    self._flush_search_info(extra=response.text)
+
+    def _flush_search_info(self, *, extra: str | None = None, reply: BestMoveResponse | None = None) -> None:
+        if self._info_timer is not None and self._info_timer.isActive():
+            self._info_timer.stop()
+        batch = self._info_buffer.take()
+        search, accumulator = self._active_search, self._search_info
+        if search is None or accumulator is None or search.cancelled:
+            return
+        if extra is not None:
+            batch += (extra,)
+        updated = False
+        for text in batch:
+            info = USIParser.parse_info(text)
+            if info is not None and accumulator.update(info):
+                updated = True
+        if updated or reply is not None:
+            search.info_mailbox.publish(SearchUpdate(accumulator.snapshot(), reply))
+
+    def _release_search_info(self) -> None:
+        if self._info_timer is not None:
+            self._info_timer.stop()
+        self._info_buffer.take()
+        self._search_info = None
 
     def _on_bestmove(self, text: str) -> None:
         search = self._active_search
@@ -359,6 +412,7 @@ class AIWorker(QObject):
             if self._reported_failure and not self._closing:
                 # stop の絶対期限とタイマーを引き継いで GUI の裁定を待つ。
                 self._active_search = None
+                self._release_search_info()
                 self.state = EngineState.AWAITING_SHUTDOWN
                 return
             self._complete_search(search.request)
@@ -383,6 +437,7 @@ class AIWorker(QObject):
             self._fail(f"Invalid bestmove response: {text}")
             return
 
+        self._flush_search_info(reply=response)
         self._complete_search(search.request)
         if response.kind == BestMoveKind.RESIGN:
             self._resignation_reported = True
@@ -440,6 +495,7 @@ class AIWorker(QObject):
         self._report_failure("USI 応答期限切れ: SEARCHING")
         if bestmove_received_ns is not None:
             self._active_search = None
+            self._release_search_info()
             self._transition(EngineState.AWAITING_SHUTDOWN)
             self._start_deadline(self.timeouts.stop_ms, started_ns=bestmove_received_ns)
         else:
@@ -456,6 +512,7 @@ class AIWorker(QObject):
         if self._legacy_debug:
             identifiers = f" (match_id={request.match_id}, search_id={request.search_id})" if request else ""
             self.debug_log.emit(f"[{self.side}] 通信エラー: {message}{identifiers}")
+        self._flush_search_info()
         self.error.emit(request, message)
         if context is not None:
             self._debug_inbox.post(LogKind.ERROR, message, context)
@@ -524,6 +581,7 @@ class AIWorker(QObject):
             return
         self._transition(EngineState.FINISHED)
         self._active_search = None
+        self._release_search_info()
         self._pause_stop = None
         self.finished.emit()
         if self._records_debug and self._debug_context is not None:

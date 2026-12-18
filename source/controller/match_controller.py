@@ -20,7 +20,9 @@ from source.controller.end_settings import Adjudication, EndSettings
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.match_clock import MatchClock
+from source.controller.match_search_info import MatchSearchInfo, SearchStatus
 from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
+from source.engine.search_info import SearchContext, SearchEngine, SearchMailbox, SearchPosition
 from source.kifu.live_record import BattleStart
 from source.kifu.model import STANDARD_PLACEMENT_ORIGIN
 from source.debug_log import LogKind
@@ -158,6 +160,7 @@ class MatchController:
         self.result: MatchResult | None = None
         self._search_id = 0
         self._active_search: SearchRequest | None = None
+        self.search_info = MatchSearchInfo()
         self._now = now or time.perf_counter
         self._schedule_ai_move = schedule_ai_move
         self._on_ai_log = on_ai_log
@@ -258,6 +261,7 @@ class MatchController:
         self._discard_pending_ai_move()
         self._clear_pause()
         self._match_id += 1
+        self.search_info.reset(self._match_id)
         self.result = None
         self.end_settings = end_settings
         self._active_search = None
@@ -373,6 +377,23 @@ class MatchController:
                 self._trace_ai(request, LogKind.SEARCH_RESTARTED, "同じ局面から探索を開始しました。")
             self._set_status(f"{self._side_label(side)} AIの手番です。")
 
+    def phase_ply(self) -> int | None:
+        confirmed = len(self.position.move_history)
+        if self.position.phase == "配置":
+            return confirmed + 1
+        if self.battle_start is not None:
+            return confirmed - self.battle_start.history_boundary + 1
+        return None
+
+    def open_search_info(self, request: SearchRequest, engine: SearchEngine, series_id: int | None) -> SearchMailbox | None:
+        if not self.is_current_search(request):
+            return None
+        return self.search_info.begin(SearchContext(
+            request.search_id, engine, SearchPosition.capture(self.position), len(self.position.move_history),
+            phase_ply=self.phase_ply(), series_id=series_id, match_id=request.match_id, turn_id=self._turn_id,
+            revision=self._revision, undo_generation=self._undo_generation,
+        ))
+
     def can_pause(self) -> bool:
         return (not self.capture_busy and not self.is_unstarted
                 and self.state in (GameState.WAIT_HUMAN, GameState.WAIT_AI, GameState.WAIT_AI_MOVE))
@@ -398,11 +419,13 @@ class MatchController:
         if request is not None:
             self._stopping_search = SearchStop(request, self._pause_generation)
             self.state = GameState.PAUSING
+            self.search_info.freeze(SearchStatus.STOPPING)
             self._trace_ai(request, LogKind.SEARCH_CANCELLED_FOR_PAUSE, "旧探索の着手受理を停止しました。")
             self._set_status("AIの停止処理中です。")
         else:
             self.state = GameState.PAUSED
             if pending is not None:
+                self.search_info.freeze(SearchStatus.MOVE_PAUSED)
                 self._trace_ai(pending.request, LogKind.AI_WAIT_PAUSED, pending.move)
             self._set_status("対局を一時停止しました。")
         return True
@@ -412,6 +435,7 @@ class MatchController:
             return False
         self._stopping_search = None
         self.state = GameState.PAUSED
+        self.search_info.freeze(SearchStatus.CANCELLED)
         self._set_status("対局を一時停止しました。")
         return True
 
@@ -428,6 +452,7 @@ class MatchController:
             self._pending_ai_move = pending
             self._ai_move_due_at = pending.due_at
             self.state = GameState.WAIT_AI_MOVE
+            self.search_info.freeze(SearchStatus.MOVE_PENDING)
             self._arm_ai_move_timer(pending, now)
             self._trace_ai(pending.request, LogKind.AI_WAIT_RESUMED, pending.move)
             self._set_ai_move_waiting_status(pending.request.side)
@@ -495,6 +520,7 @@ class MatchController:
 
         self._active_search = None
         self.state = GameState.WAIT_AI_MOVE
+        self.search_info.freeze(SearchStatus.MOVE_PENDING)
         pending = PendingAiMove(request, move, self._turn_id, self._revision, self.position.phase, due_at)
         self._pending_ai_move = pending
         self._arm_ai_move_timer(pending, accepted_at)
@@ -633,6 +659,8 @@ class MatchController:
         if not ai_accepted:
             self._trace_ai(request, LogKind.ACCEPTED, move)
         self._trace_ai(request, LogKind.COMMITTED, move)
+        if request is not None:
+            self.search_info.commit(request, move, len(self.position.move_history))
         self._clock_history.append(clock_snapshot)
         if placement:
             if self._implicit_start and self.started_at is None:
@@ -728,6 +756,7 @@ class MatchController:
         if was_ended:
             self._match_id += 1
             self.result = None
+        self.search_info.undo(self._match_id, len(self.position.move_history))
         self.state = GameState.PREPARING if defer_start else GameState.READY
 
         self._notify_position()
@@ -764,6 +793,7 @@ class MatchController:
         self._discard_pending_ai_move()
         if self.match_clock is not None:
             self.match_clock.stop_current_turn()
+        self.search_info.end(result.reason.value)
         if active_search is not None:
             kind = LogKind.ERROR if result.reason in (EndReason.ENGINE_ERROR, EndReason.INTERNAL_ERROR) else LogKind.ENDED
             self._trace_ai(active_search, kind, result.reason.value)

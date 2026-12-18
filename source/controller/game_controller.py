@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from itertools import count
 from pathlib import Path
 from threading import Event
 
@@ -19,9 +20,11 @@ from source.controller.match_controller import (
 from source.controller.match_clock import MatchClock
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.game_result import GameResult, InterruptionOrigin
+from source.controller.match_search_info import EvaluationHistory, MatchSearchSnapshot
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
 from source.debug_log import PAUSE_EVENT_LABELS, DebugLogInbox, LogContext, LogEngine, LogKind, LogSeat
 from source.engine.ai_worker import AIWorker, EngineSearch
+from source.engine.search_info import SearchEngine
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
     SearchMode,
@@ -72,7 +75,6 @@ class GameController:
         self._promotion_clear_callback = promotion_clear_callback
         self._debug_log_callback = debug_log_callback
         self._structured_log = debug_log
-        self._engine_generation = 0
         self._match_settings: dict[str, object] | None = None
         self.match_clock: MatchClock | None = None
         self._engines: dict[str, AIPlayer] = {}
@@ -121,6 +123,16 @@ class GameController:
     @property
     def position(self) -> Position:
         return self.match_controller.position
+
+    def search_info_snapshot(self) -> MatchSearchSnapshot:
+        return self.match_controller.search_info.snapshot()
+
+    def evaluation_history(self) -> EvaluationHistory:
+        return self.match_controller.search_info.history()
+
+    @property
+    def search_view_identity(self) -> tuple[int, int]:
+        return self._series_id, self._series_game
 
     @property
     def finished_matches(self) -> tuple[FinishedMatch, ...]:
@@ -445,6 +457,7 @@ class GameController:
                 debug_log_callback=(self._debug_log if self._structured_log is None
                                     or self._debug_log_callback is not None else None),
                 search_settings=search_settings,
+                series_id=self._series_id,
             )
         return HumanPlayer(side, self)
 
@@ -475,10 +488,8 @@ class GameController:
             player.idle.connect(self._on_engine_idle)
         for player in players:
             if self._structured_log is not None:
-                self._engine_generation += 1
-                engine = LogEngine(self._engine_generation, Path(player.engine_path).name)
                 player.set_structured_log(self._structured_log, LogContext(
-                    seat=LogSeat(player.side), engine=engine, series_id=self._series_id,
+                    seat=LogSeat(player.side), series_id=self._series_id,
                     match_id=self.match_controller.match_id, ai_seats=tuple(LogSeat(p.side) for p in players),
                 ))
             player.start_engine()
@@ -1256,6 +1267,7 @@ class HumanPlayer:
         self.game_controller._set_status("持ち駒の選択を解除しました。")
 
 class AIPlayer(QObject):
+    _engine_generations = count(1)
     idle = Signal(object)
     ready = Signal(object)
     failed = Signal(object, object, str)
@@ -1271,12 +1283,16 @@ class AIPlayer(QObject):
         debug_log_callback: Callable[[str], None] | None = None,
         *,
         search_settings: SearchSettings | None = None,
+        series_id: int | None = None,
     ) -> None:
         super().__init__()
         self.side = side
         self.engine_path = engine_path
         self.debug_log_callback = debug_log_callback
         self.search_settings = search_settings
+        self._series_id = series_id
+        self._engine_generation = 0
+        self._executable_name = Path(engine_path).name
         self.match_controller: MatchController | None = None
 
         self._thread: QThread | None = None
@@ -1314,11 +1330,7 @@ class AIPlayer(QObject):
         assert match is not None and base is not None
         confirmed = len(match.position.move_history)
         phase = match.position.phase
-        phase_ply = None
-        if phase == "配置":
-            phase_ply = confirmed + 1
-        elif match.battle_start is not None:
-            phase_ply = confirmed - match.battle_start.history_boundary + 1
+        phase_ply = match.phase_ply()
         engine = base.engine
         if engine is not None and self._engine_identity is not None:
             identity = self._engine_identity
@@ -1355,11 +1367,15 @@ class AIPlayer(QObject):
             return
         if fallback_reason is not None:
             self.record_search_event(request, LogKind.SYSTEM, fallback_reason)
+        mailbox = self.match_controller.open_search_info(
+            request, SearchEngine(self._engine_generation, self._engine_identity or USIIdentity(),
+                                  self._executable_name), self._series_id,
+        )
         cancellation = Event()
         self._submitted_search = request, cancellation
         self._search_requested.emit(EngineSearch(
             request, position_command, go_command=go_command, response_timeout_ms=timeout_ms,
-            debug_context=self._search_context, cancellation=cancellation,
+            debug_context=self._search_context, cancellation=cancellation, info_mailbox=mailbox,
         ))
         if fallback_reason is not None and (self._debug_inbox is None or self.debug_log_callback is not None):
             self._on_debug_log(f"[{self.side}] {fallback_reason}")
@@ -1377,6 +1393,11 @@ class AIPlayer(QObject):
         match = self.match_controller
         self.engine_match_id = match.match_id if match is not None else None
         self._engine_identity = None
+        self._engine_generation = next(self._engine_generations)
+        if self._engine_context is not None:
+            self._engine_context = replace(
+                self._engine_context, engine=LogEngine(self._engine_generation, self._executable_name),
+            )
         legacy = self._debug_inbox is None or self.debug_log_callback is not None
         if legacy or self._debug_inbox.enabled:
             settings = effective_search_settings(match.match_clock if match is not None else None, self.search_settings)

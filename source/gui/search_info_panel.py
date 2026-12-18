@@ -1,0 +1,399 @@
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from threading import Event
+
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QTabWidget, QToolButton, QVBoxLayout, QWidget,
+)
+
+from source.controller.match_search_info import MatchSearchResult, MatchSearchSnapshot, SearchStatus
+from source.engine.search_info import SearchContext, SearchSample
+from source.gui.evaluation_graph import EvaluationGraph, EvaluationGraphData
+from source.gui.search_info_text import SIDE_NAMES, engine_name, score_text, target_text
+from source.kifu.pv import PrincipalVariation, format_principal_variation
+
+
+_STATUS_NAMES = {
+    SearchStatus.SEARCHING: "探索中",
+    SearchStatus.STOPPING: "停止処理中",
+    SearchStatus.CANCELLED: "探索中断",
+    SearchStatus.MOVE_PENDING: "着手反映待ち",
+    SearchStatus.MOVE_PAUSED: "着手反映待ち・一時停止",
+    SearchStatus.COMPLETED: "探索完了",
+    SearchStatus.ENDED: "終局",
+}
+_END_NAMES = {"timeout": "時間切れ", "engine_error": "エンジン異常", "illegal_move": "不正着手",
+              "internal_error": "内部異常", "interrupted": "対局中断", "checkmate": "詰み",
+              "resignation": "投了"}
+
+
+@dataclass(frozen=True, slots=True)
+class _PVRequest:
+    context: SearchContext
+    tokens: tuple[str, ...]
+    truncated: bool
+
+
+@dataclass(slots=True)
+class _PVJob:
+    requests: dict[str, _PVRequest]
+    cancel: Event
+    future: Future[dict[str, PrincipalVariation]]
+
+
+def _convert_requests(requests: dict[str, _PVRequest], cancel: Event) -> dict[str, PrincipalVariation]:
+    results = {}
+    for side, request in requests.items():
+        if cancel.is_set():
+            break
+        try:
+            converted = format_principal_variation(request.context, request.tokens, truncated=request.truncated,
+                                                   cancelled=cancel.is_set)
+        except Exception:
+            converted = PrincipalVariation((), (), "PVの変換中にエラーが発生しました。元のUSIを確認してください。")
+        if converted is not None:
+            results[side] = converted
+    return results
+
+
+class _SummaryLabel(QLabel):
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lines: tuple[str, ...] = ()
+
+    def set_lines(self, lines: tuple[str, ...]) -> None:
+        if self.lines != lines:
+            self.lines = lines
+            self.setToolTip("\n".join(lines).replace("<", "‹").replace(">", "›"))
+            self._fit()
+
+    def _fit(self) -> None:
+        metrics = self.fontMetrics()
+        text = "\n".join(metrics.elidedText(line, Qt.TextElideMode.ElideRight, self.contentsRect().width())
+                         for line in self.lines)
+        if self.text() != text:
+            self.setText(text)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._fit()
+
+
+class _DetailArea(QScrollArea):
+    def sizeHint(self) -> QSize:
+        return QSize(200, 244)
+
+
+def _primary(result: MatchSearchResult | None):
+    if result is None:
+        return None
+    return next((rank for rank in result.update.snapshot.candidates if rank.rank == 1), None)
+
+
+def _depth(value: int | None) -> str:
+    return str(value) if value is not None else "未取得"
+
+
+def _sample_label(sample: SearchSample) -> str:
+    return f"深さ {_depth(sample.info.progress.depth)}・受信 {sample.sequence}"
+
+
+class SearchInfoPanel(QWidget):
+    refresh_requested = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pv-notation")
+        self._active: _PVJob | None = None
+        self._converted: dict[str, tuple[_PVRequest, PrincipalVariation]] = {}
+        self._rendered_details: dict[str, str] = {}
+        self._closed = False
+        self._expanded_graph: EvaluationGraph | None = None
+        self._dialog: QDialog | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 2, 8, 6)
+        layout.setSpacing(4)
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        layout.addLayout(header)
+        self.expand = QToolButton(self)
+        self.expand.setText("探索情報　先手基準")
+        self.expand.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.expand.setCheckable(True)
+        self.expand.setArrowType(Qt.ArrowType.RightArrow)
+        header.addWidget(self.expand, alignment=Qt.AlignmentFlag.AlignTop)
+        self.summaries = {side: _SummaryLabel(self) for side in SIDE_NAMES}
+        for label in self.summaries.values():
+            header.addWidget(label, 1, Qt.AlignmentFlag.AlignTop)
+
+        self.details = _DetailArea(self)
+        self.details.setFrameShape(QFrame.Shape.NoFrame)
+        self.details.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.details.setWidgetResizable(True)
+        layout.addWidget(self.details, 1)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        self.tabs = QTabWidget()
+        body_layout.addWidget(self.tabs)
+        self.details.setWidget(body)
+
+        numeric = QWidget()
+        numeric_layout = QHBoxLayout(numeric)
+        numeric_layout.setContentsMargins(4, 4, 4, 4)
+        self.columns: dict[str, QWidget] = {}
+        self.selections: dict[str, QComboBox] = {}
+        self.info_texts: dict[str, QPlainTextEdit] = {}
+        for side, label in SIDE_NAMES.items():
+            column = QWidget()
+            column_layout = QVBoxLayout(column)
+            column_layout.setContentsMargins(0, 0, 0, 0)
+            column_layout.setSpacing(3)
+            selection = QComboBox()
+            selection.addItem(label + "｜自動", None)
+            selection.addItem(label + "｜現在", "current")
+            selection.addItem(label + "｜前回", "previous")
+            selection.currentIndexChanged.connect(lambda _index: self.refresh_requested.emit())
+            column_layout.addWidget(selection)
+            info_text = QPlainTextEdit()
+            info_text.setReadOnly(True)
+            info_text.setMinimumHeight(54)
+            info_text.setAccessibleName(label + "の評価値・PV・USI原文")
+            column_layout.addWidget(info_text, 1)
+            numeric_layout.addWidget(column, 1)
+            self.columns[side], self.selections[side], self.info_texts[side] = column, selection, info_text
+        self.tabs.addTab(numeric, "評価値・PV")
+
+        graph_page = QWidget()
+        graph_layout = QVBoxLayout(graph_page)
+        graph_layout.setContentsMargins(4, 4, 4, 4)
+        self.graph = EvaluationGraph()
+        self.graph.canvas.setMinimumHeight(105)
+        graph_layout.addWidget(self.graph, 1)
+        self.enlarge = QPushButton("グラフを拡大…")
+        self.tabs.addTab(graph_page, "グラフ")
+        self.tabs.setCornerWidget(self.enlarge)
+
+        self.details.hide()
+        self.enlarge.hide()
+        self.expand.toggled.connect(self._toggle_details)
+        self.tabs.currentChanged.connect(self._change_tab)
+        self.enlarge.clicked.connect(self._show_enlarged)
+        self.hide()
+
+    def _toggle_details(self, expanded: bool) -> None:
+        self.expand.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.details.setVisible(expanded)
+        self.refresh_requested.emit()
+
+    def _change_tab(self, index: int) -> None:
+        self.enlarge.setVisible(index == 1)
+        self.refresh_requested.emit()
+
+    def _show_enlarged(self) -> None:
+        if self._dialog is None:
+            self._dialog = QDialog(self, Qt.WindowType.Window)
+            self._dialog.setWindowTitle("AIの評価値グラフ")
+            self._dialog.setMinimumSize(430, 320)
+            self._dialog.resize(760, 500)
+            layout = QVBoxLayout(self._dialog)
+            self._expanded_graph = EvaluationGraph(expanded=True)
+            layout.addWidget(self._expanded_graph)
+        self._dialog.show()
+        self._dialog.raise_()
+        self.refresh_requested.emit()
+
+    @property
+    def wants_graph(self) -> bool:
+        return self.isVisible() and (
+            (self.details.isVisible() and self.tabs.currentIndex() == 1)
+            or (self._dialog is not None and self._dialog.isVisible())
+        )
+
+    def refresh_graph(self, data: EvaluationGraphData) -> None:
+        if self.graph.isVisible():
+            self.graph.set_data(data)
+        if self._dialog is not None and self._dialog.isVisible():
+            self._expanded_graph.set_data(data)
+
+    def clear_graph(self) -> None:
+        self.graph.set_data(None)
+        if self._expanded_graph is not None:
+            self._expanded_graph.set_data(None)
+
+    def reset_match(self) -> None:
+        self._cancel_conversion()
+        self._rendered_details.clear()
+        for editor in self.info_texts.values():
+            editor.clear()
+        self.clear_graph()
+        if self._dialog is not None:
+            self._dialog.hide()
+        self.expand.setChecked(False)
+        self.tabs.setCurrentIndex(0)
+        for selection in self.selections.values():
+            selection.setCurrentIndex(0)
+
+    def hideEvent(self, event) -> None:
+        self._cancel_conversion()
+        if self._dialog is not None:
+            self._dialog.hide()
+        super().hideEvent(event)
+
+    def _cancel_conversion(self) -> None:
+        if self._active is not None:
+            self._active.cancel.set()
+        self._converted.clear()
+
+    @property
+    def busy(self) -> bool:
+        return self._active is not None and not self._active.future.done()
+
+    def shutdown(self) -> None:
+        self._closed = True
+        self._cancel_conversion()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        self.hide()
+
+    def refresh(self, snapshot: MatchSearchSnapshot, engines: dict[str, str], idle_status: str) -> None:
+        seats = {"black": snapshot.black, "white": snapshot.white}
+        for side, label in self.summaries.items():
+            seat = seats[side]
+            name = SIDE_NAMES[side]
+            result = seat.current or seat.previous
+            if side not in engines:
+                lines = (name + "　人間",)
+            elif result is None:
+                lines = (f"{name}AI　評価値未取得｜{idle_status}", engines[side])
+            else:
+                primary = _primary(result)
+                score = primary.latest_score.black_score if primary is not None and primary.latest_score else None
+                context = result.update.snapshot.context
+                state = _STATUS_NAMES[result.status] if seat.current is not None else "前回"
+                target = (f"{context.position.phase}{context.phase_ply}手目"
+                          if context.phase_ply is not None else target_text(context))
+                secondary = engine_name(context.engine)
+                if seat.current is not None and seat.previous is not None:
+                    previous = _primary(seat.previous)
+                    previous_score = previous.latest_score.black_score if previous and previous.latest_score else None
+                    secondary = (f"前回 {score_text(previous_score, short=True)}"
+                                 f"（通算{seat.previous.update.snapshot.context.target_ply}手目）｜{secondary}")
+                lines = (f"{name}AI　{score_text(score, short=True)}｜{state}｜{target}", secondary)
+            label.set_lines(lines)
+
+        if not self.isVisible() or not self.details.isVisible() or self.tabs.currentIndex() != 0:
+            self._cancel_conversion()
+            return
+
+        results = {}
+        requests = {}
+        for side, seat in seats.items():
+            self.columns[side].setVisible(side in engines)
+            if side in engines:
+                choice = self.selections[side].currentData()
+                result = (seat.current or seat.previous) if choice is None else getattr(seat, choice)
+                results[side] = result
+                primary = _primary(result)
+                pv = primary.latest_pv if primary is not None else None
+                if pv is not None and pv.info.pv:
+                    requests[side] = _PVRequest(result.update.snapshot.context, pv.info.pv, pv.info.pv_truncated)
+
+        self._update_conversions(requests)
+        for side, result in results.items():
+            cached = self._converted.get(side)
+            converted = cached[1] if cached is not None else None
+            text = self._detail_text(result, snapshot.end_reason, converted)
+            if text != self._rendered_details.get(side):
+                editor = self.info_texts[side]
+                scroll = editor.verticalScrollBar()
+                position = scroll.value()
+                self._rendered_details[side] = text
+                editor.setPlainText(text)
+                scroll.setValue(position)
+
+    def _detail_text(self, result: MatchSearchResult | None, end_reason: str | None,
+                     converted: PrincipalVariation | None) -> str:
+        if result is None:
+            return "選択した探索結果はありません。"
+        snapshot = result.update.snapshot
+        context = snapshot.context
+        progress = snapshot.progress
+        primary = _primary(result)
+        score = primary.latest_score if primary is not None else None
+        pv = primary.latest_pv if primary is not None else None
+        lines = [f"{SIDE_NAMES[context.position.side_to_move]}AI｜{target_text(context)}｜{_STATUS_NAMES[result.status]}"]
+        if end_reason is not None:
+            lines.append("終局理由　" + _END_NAMES.get(end_reason, "対局終了"))
+        score_label = score_text(score.black_score if score is not None else None)
+        lines.append(f"評価値（先手基準）　{score_label}" + (f"｜{_sample_label(score)}" if score else ""))
+        if score is not None and pv is not None and score is not pv:
+            lines.append("評価値とPVは別のinfo行から取得")
+
+        lines.append("PV　" + (_sample_label(pv) if pv is not None and pv.info.pv else "未取得"))
+        if pv is not None and pv.info.pv:
+            if converted is None:
+                lines.append("変換中…")
+            else:
+                if converted.placements:
+                    lines.append("【配置】" + " ".join(converted.placements))
+                if converted.moves:
+                    lines.append("【対局】" + " ".join(converted.moves))
+                if converted.diagnostic:
+                    lines.append(converted.diagnostic)
+
+        if result.update.reply is not None:
+            reply = result.update.reply
+            bestmove = reply.move.to_usi() if reply.move is not None else reply.kind.value
+            lines.append(f"bestmove　{bestmove}")
+            if pv is not None and pv.info.pv and pv.info.pv[0] != bestmove:
+                lines.append("bestmoveとPVの先頭が異なります。")
+        lines.extend((
+            f"\n{engine_name(context.engine)}",
+            f"{context.confirmed_plies}手確定後の探索開始局面",
+            f"探索深さ {_depth(progress.depth)}　選択深さ {_depth(progress.seldepth)}",
+            f"時間 {_depth(progress.time_ms)} ms　ノード {_depth(progress.nodes)}　NPS {_depth(progress.nps)}",
+        ))
+        progress_row = snapshot.latest_progress_info
+        if progress_row is not None and progress_row.rank != 1:
+            progress_row = None
+        originals = dict.fromkeys(
+            "info " + row.raw_text for row in (score.info if score else None, pv.info if pv else None,
+                                              progress_row) if row is not None
+        )
+        if originals:
+            lines.extend(("\n元のUSI", *originals))
+        return "\n".join(lines)
+
+    def _update_conversions(self, requests: dict[str, _PVRequest]) -> None:
+        self._converted = {side: cached for side, cached in self._converted.items()
+                           if requests.get(side) == cached[0]}
+        job = self._active
+        if job is not None:
+            if job.future.done():
+                self._active = None
+                if not job.cancel.is_set() and not job.future.cancelled():
+                    for side, converted in job.future.result().items():
+                        request = job.requests[side]
+                        if requests.get(side) == request:
+                            self._converted[side] = request, converted
+            elif not any(side in requests and requests[side].context is request.context
+                         for side, request in job.requests.items()):
+                job.cancel.set()
+        if self._active is not None or self._closed:
+            return
+        todo = {side: request for side, request in requests.items() if side not in self._converted}
+        if todo:
+            cancel = Event()
+            self._active = _PVJob(todo, cancel, self._executor.submit(_convert_requests, todo, cancel))

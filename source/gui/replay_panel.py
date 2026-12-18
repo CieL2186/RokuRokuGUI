@@ -248,6 +248,10 @@ class ReplayPanel(QWidget):
     def _step(self, delta: int) -> None:
         self.seek_requested.emit(self._ply + delta)
 
+    def set_navigation_enabled(self, enabled: bool) -> None:
+        for shortcut in self._navigation_keys:
+            shortcut.setEnabled(enabled)
+
     def show_record(self, session: ReplaySession) -> None:
         self._source = session.prepared.source
         record = self._source.record
@@ -257,8 +261,7 @@ class ReplayPanel(QWidget):
         self.result_label.setText(f"記録結果：{_record_result(record.result)}")
         self.move_list.set_replay_moves(session.prepared.move_labels, placement_plies=session.prepared.placement_plies,
                                         has_battle=isinstance(record, GameRecord))
-        for shortcut in self._navigation_keys:
-            shortcut.setEnabled(True)
+        self.set_navigation_enabled(True)
 
     def show_ply(self, session: ReplaySession) -> None:
         ply, total = session.ply, session.total_plies
@@ -286,8 +289,7 @@ class ReplayPanel(QWidget):
         self.turn_label.clear()
         self.result_label.clear()
         self.move_list.clear_replay_moves()
-        for shortcut in self._navigation_keys:
-            shortcut.setEnabled(False)
+        self.set_navigation_enabled(False)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

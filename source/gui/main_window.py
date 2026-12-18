@@ -24,10 +24,19 @@ from PySide6.QtWidgets import (
 )
 
 
+from source.controller.analysis_controller import AnalysisController, AnalysisEngine, AnalysisState
+from source.controller.analysis_study import AnalysisStudy
 from source.controller.game_controller import GameController
 from source.controller.game_result import GameResult
 from source.controller.match_controller import GameState
+from source.core.position import Position
+from source.engine.search_info import SearchSnapshot
+from source.engine.search_limits import AnalysisSearchSettings
 from source.gui.ai_move_preferences import load_ai_move_min_ms, store_ai_move_min_ms
+from source.gui.analysis_board_input import AnalysisBoardInput
+from source.gui.analysis_navigation import AnalysisNavigation
+from source.gui.analysis_panel import AnalysisPanel
+from source.gui.analysis_settings_dialog import AnalysisSettingsDialog, load_analysis_settings, store_analysis_settings
 from source.gui.autosave_preferences import load_autosave_preferences, store_autosave_preferences
 from source.gui.autosave_status import AutosaveDetailsDialog
 from source.gui.board_display_group import BoardDisplayGroup
@@ -51,6 +60,9 @@ from source.kifu.placement_file import PlacementLoadResult
 from source.kifu.replay import PreparedReplay, ReplayCancelled, ReplaySession, ReplaySource
 
 
+_AnalysisOptions = tuple[AnalysisEngine, AnalysisSearchSettings]
+
+
 @dataclass(frozen=True, slots=True)
 class _ReplayRequest:
     number: int
@@ -58,6 +70,7 @@ class _ReplayRequest:
     current_match: bool
     view_generation: int
     path: Path | None
+    analysis: _AnalysisOptions | None = None
 
 
 class _ResultDisplay(Enum):
@@ -126,6 +139,13 @@ class MainWindow(QMainWindow):
         self._search_view_identity: tuple[int, int] | None = None
         self._search_visible = False
         self._last_search_panel_height: int | None = None
+        self._last_analysis_panel_height: int | None = None
+        self._analysis: AnalysisStudy | None = None
+        self._analysis_options: _AnalysisOptions | None = None
+        self._analysis_leaving = False
+        self._analysis_dialog_active = False
+        self._analysis_variation = False
+        self._analysis_live_last_move: Move | None = None
         self._search_graph_key: tuple | None = None
         self._search_graph_data: EvaluationGraphData | None = None
         self._game_result_dialog: GameResultDialog | None = None
@@ -188,6 +208,11 @@ class MainWindow(QMainWindow):
             autosave_backlogged=self.file_actions.saves.backlogged,
             on_game_result=self._on_game_result,
         )
+        self.analysis_controller = AnalysisController(self, can_open=self._can_open_analysis)
+        self._analysis_input = AnalysisBoardInput(
+            self._analysis_input_position, self._apply_analysis_move, self._draw_analysis_selection,
+            self._show_analysis_promotion, lambda message: self.statusBar().showMessage(message, 2500),
+        )
 
         self._connect_signals()
         self._replay_preparation.busy_changed.connect(self._update_match_actions)
@@ -221,6 +246,8 @@ class MainWindow(QMainWindow):
         self.resign_action = menu_bar.addAction("投了…")
         self.resign_action.setEnabled(False)
         self.resign_action.triggered.connect(self._on_resign_clicked)
+        self.analysis_action = self.match_operations_menu.addAction("AI検討…")
+        self.analysis_action.triggered.connect(self.request_analysis)
 
         view_menu = menu_bar.addMenu("表示(&V)")
 
@@ -296,15 +323,19 @@ class MainWindow(QMainWindow):
         panel_layout.addWidget(self.replay_notice)
 
         self.replay_panel = ReplayPanel()
+        self.analysis_navigation = AnalysisNavigation()
         self._right_pages = QStackedWidget()
         self._right_pages.addWidget(live_page)
         self._right_pages.addWidget(self.replay_panel)
+        self._right_pages.addWidget(self.analysis_navigation)
         panel_layout.addWidget(self._right_pages, 1)
 
         root_layout.addWidget(self.board_display_group, stretch=1)
         root_layout.addWidget(right_panel, stretch=0)
 
         self.search_panel = SearchInfoPanel()
+        self.analysis_panel = AnalysisPanel()
+        self.analysis_panel.setParent(self)
         self.search_splitter.addWidget(self.search_panel)
         self.search_splitter.setStretchFactor(0, 1)
         self.search_splitter.setStretchFactor(1, 0)
@@ -362,21 +393,32 @@ class MainWindow(QMainWindow):
         self.replay_notice_button.clicked.connect(self._on_notice_action)
         self.replay_notice_detail_button.clicked.connect(self._on_notice_detail)
 
-        self.promote_button.clicked.connect(
-            lambda: self.controller.handle_promotion_choice(True)
-        )
-        self.no_promote_button.clicked.connect(
-            lambda: self.controller.handle_promotion_choice(False)
-        )
+        self.promote_button.clicked.connect(lambda: self._choose_promotion(True))
+        self.no_promote_button.clicked.connect(lambda: self._choose_promotion(False))
 
         self.black_hand_stand.hand_piece_clicked.connect(self.controller.select_hand_piece)
         self.white_hand_stand.hand_piece_clicked.connect(self.controller.select_hand_piece)
 
         self.black_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
         self.white_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
+        self.board_widget.square_clicked.connect(self._analysis_input.click_square)
+        for stand in (self.black_hand_stand, self.white_hand_stand):
+            stand.hand_piece_clicked.connect(self._analysis_input.select_hand)
+            stand.hand_cancel_requested.connect(self._analysis_input.cancel_hand)
+        self.analysis_navigation.seek_requested.connect(self._seek_analysis)
+        self.analysis_navigation.step_requested.connect(self._step_analysis)
+        self.analysis_navigation.endpoint_requested.connect(self._analysis_endpoint)
+        self.analysis_navigation.return_requested.connect(self._return_analysis_record)
+        self.analysis_navigation.adopt_requested.connect(self._adopt_analysis_pv)
+        self.analysis_panel.start_requested.connect(self._start_analysis)
+        self.analysis_panel.stop_requested.connect(self._stop_analysis)
+        self.analysis_panel.settings_requested.connect(self._configure_analysis)
+        self.analysis_panel.close_requested.connect(self.leave_analysis)
+        self.analysis_panel.pv_requested.connect(self._preview_analysis_pv)
+        self.analysis_controller.state_changed.connect(self._analysis_state_changed)
 
     def _update_clock_label(self) -> None:
-        if self._replay is not None or self._closing_window:
+        if self._replay is not None or self._analysis is not None or self._closing_window:
             return
         self.controller.check_timeout()
         self.clock_label.setText(self.controller.get_clock_display_text())
@@ -387,7 +429,8 @@ class MainWindow(QMainWindow):
             self._show_replay_notice("対局状態が変わったため、棋譜の準備を取り消しました。")
 
     def _on_undo_clicked(self) -> None:
-        if self._match_dialog_active or self._rematch_dialog_active or QApplication.activeModalWidget() is not None:
+        if (self._analysis is not None or self._match_dialog_active or self._rematch_dialog_active
+                or QApplication.activeModalWidget() is not None):
             return
         if self.controller.game_result is not None and self.controller.terminal_undo_unavailable() is None:
             self._suspend_game_result()
@@ -404,7 +447,7 @@ class MainWindow(QMainWindow):
         self._update_clock_label()
 
     def _pause_action_blocked(self) -> bool:
-        return (self._closing_window or self._match_dialog_active or self._rematch_dialog_active
+        return (self._analysis is not None or self._closing_window or self._match_dialog_active or self._rematch_dialog_active
                 or self.file_actions.dialog is not None or QApplication.activeModalWidget() is not None)
 
     def _set_status(self, text: str) -> None:
@@ -429,16 +472,19 @@ class MainWindow(QMainWindow):
         self.pause_match_action.setText(label)
         self.pause_match_action.setEnabled(enabled and not self._pause_action_blocked())
         self.interrupt_match_action.setText("指し直しを取り消す" if pending else "対局を中断して終了")
-        self.interrupt_match_action.setEnabled(controller.can_interrupt_match())
-        self.resign_action.setEnabled(controller.human_turn_to_resign() is not None)
+        idle_view = self._analysis is None and not self._analysis_dialog_active
+        self.interrupt_match_action.setEnabled(idle_view and controller.can_interrupt_match())
+        self.resign_action.setEnabled(idle_view and controller.human_turn_to_resign() is not None)
+        self.analysis_action.setEnabled(self._can_open_analysis())
+        self.analysis_action.setStatusTip("未対局、対局終了後、棋譜閲覧中の局面を検討します。")
         self.replay_match_action.setEnabled(
             not self._closing_window and not self._match_dialog_active and controller.is_ended()
             and self._replay_request is None and self._current_replay_unavailable() is None
         )
         self.open_kifu_action.setEnabled(self.file_actions.open_unavailable() is None)
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
-        self.match_action.setEnabled(not self._closing_window)
-        self.undo_button.setEnabled(not self._closing_window and not match.is_paused)
+        self.match_action.setEnabled(idle_view and not self._closing_window)
+        self.undo_button.setEnabled(idle_view and not self._closing_window and not match.is_paused)
         self._sync_search_panel()
         self._refresh_autosave_status()
         self._refresh_game_result_action()
@@ -462,7 +508,8 @@ class MainWindow(QMainWindow):
             self._search_graph_key = None
             self._search_graph_data = None
             self.search_panel.reset_match()
-        available = bool(players) and self._replay is None and not self._closing_window
+        analyzing = self._analysis is not None and not self._closing_window
+        available = bool(players) and self._replay is None and not analyzing and not self._closing_window
         visible = available and self._search_visible
         with QSignalBlocker(self.search_info_action):
             self.search_info_action.setEnabled(available)
@@ -477,10 +524,11 @@ class MainWindow(QMainWindow):
             if height > 0:
                 self._last_search_panel_height = height
             self.search_panel.hide()
-        if visible and not self._search_timer.isActive():
+        if (visible or analyzing) and not self._search_timer.isActive():
             self._search_timer.start()
-        elif not visible:
+        elif not visible and not analyzing:
             self._search_timer.stop()
+        if not visible:
             self._release_search_graph()
 
     def _release_search_graph(self) -> None:
@@ -491,6 +539,9 @@ class MainWindow(QMainWindow):
 
     def _refresh_search_panel(self) -> None:
         if not hasattr(self, "controller"):
+            return
+        if self._analysis is not None and not self._closing_window:
+            self._refresh_analysis_panel()
             return
         if not self.search_panel.isVisible() or self._closing_window:
             self._release_search_graph()
@@ -516,7 +567,7 @@ class MainWindow(QMainWindow):
             self._release_search_graph()
 
     def _can_show_game_result(self) -> bool:
-        return (self.isVisible() and not self._closing_window and self._replay is None
+        return (self.isVisible() and not self._closing_window and self._replay is None and self._analysis is None
                 and self._replay_request is None and not self._match_dialog_active
                 and not self._rematch_dialog_active and self.file_actions.dialog is None
                 and QApplication.activeModalWidget() is None and self.controller.can_show_game_result())
@@ -728,7 +779,7 @@ class MainWindow(QMainWindow):
             return False
         return self._prepare_replay(path)
 
-    def _prepare_replay(self, source: ReplaySource | Path) -> bool:
+    def _prepare_replay(self, source: ReplaySource | Path, *, analysis: _AnalysisOptions | None = None) -> bool:
         current_match = isinstance(source, (CapturedGameRecord, CapturedPlacementRecord))
         reason = self._replay_unavailable(current_match=current_match)
         identity = self.controller.replay_identity
@@ -740,7 +791,7 @@ class MainWindow(QMainWindow):
         self._deferred_replay = None
         self._request_number += 1
         path = source if isinstance(source, Path) else None
-        self._replay_request = _ReplayRequest(self._request_number, identity, current_match, self._view_generation, path)
+        self._replay_request = _ReplayRequest(self._request_number, identity, current_match, self._view_generation, path, analysis)
         self._suspend_game_result()
         self._replay_preparation.prepare(self._request_number, source)
         text = "棋譜を読み込み、閲覧を準備しています。" if path is not None else "棋譜を準備しています。"
@@ -748,6 +799,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _replay_unavailable(self, *, current_match: bool) -> str | None:
+        if self._analysis is not None or self._analysis_dialog_active:
+            return "検討を終了してから棋譜を開いてください。"
         if self._closing_window or self._match_dialog_active or self._rematch_dialog_active:
             return "対局設定または終了の処理中は棋譜を開けません。"
         return self.controller.replay_unavailable(current_match=current_match)
@@ -833,7 +886,11 @@ class MainWindow(QMainWindow):
             elif not isinstance(error, ReplayCancelled):
                 self._show_replay_notice(f"棋譜を準備できませんでした。\n{error}")
         elif prepared is not None:
-            self._enter_replay(ReplaySession(prepared, prepared.total_plies if request.current_match else 0))
+            session = ReplaySession(prepared, prepared.total_plies if request.current_match else 0)
+            if request.analysis is not None:
+                self._enter_analysis(session, request.analysis)
+            else:
+                self._enter_replay(session)
             if request.path is not None and isinstance(prepared.source, (Ki2LoadResult, PlacementLoadResult)):
                 self.file_actions.opened(prepared.source, request.path)
         self._update_match_actions()
@@ -857,7 +914,7 @@ class MainWindow(QMainWindow):
         self._update_match_actions()
 
     def seek_replay(self, ply: int) -> None:
-        if self._replay is not None and not self._closing_window and self._replay.seek(ply):
+        if self._analysis is None and self._replay is not None and not self._closing_window and self._replay.seek(ply):
             self._redraw_replay()
 
     def _redraw_replay(self) -> None:
@@ -872,9 +929,13 @@ class MainWindow(QMainWindow):
         self.replay_panel.show_ply(session)
 
     def replay_source(self) -> ReplaySource | None:
+        if self._analysis is not None:
+            return self._analysis.session.source
         return self._replay.prepared.source if self._replay is not None else None
 
     def leave_replay(self) -> None:
+        if self._analysis is not None:
+            return
         self._cancel_replay_request()
         if self._replay is None:
             return
@@ -914,7 +975,7 @@ class MainWindow(QMainWindow):
     # =========================
 
     def _show_promotion_buttons(self, square: str) -> None:
-        if self._replay is not None or self._closing_window:
+        if self._replay is not None or self._analysis is not None or self._closing_window:
             return
         self._promotion_square = square
         self._reposition_promotion_widget()
@@ -949,19 +1010,270 @@ class MainWindow(QMainWindow):
         self.promotion_widget.raise_()
         self.promotion_widget.show()
 
+    def _can_open_analysis(self) -> bool:
+        return (self._analysis is None and not self.analysis_controller.busy and not self._analysis_dialog_active
+                and self.file_actions._file_unavailable() is None and self._replay_request is None
+                and not self._replay_preparation.busy and self.controller.replay_unavailable() is None)
+
+    def _choose_analysis_settings(self, options: _AnalysisOptions) -> _AnalysisOptions | None:
+        dialog = AnalysisSettingsDialog(self, *options)
+        self._analysis_dialog_active = True
+        self._update_match_actions()
+        try:
+            dialog.exec()
+            return dialog.selection
+        finally:
+            dialog.deleteLater()
+            self._analysis_dialog_active = False
+            self._update_match_actions()
+
+    def request_analysis(self) -> bool:
+        if not self._can_open_analysis() or QApplication.activeModalWidget() is not None:
+            return False
+        options = self._choose_analysis_settings(load_analysis_settings(self.file_actions.dialogs.settings))
+        if options is None or not self._can_open_analysis():
+            return False
+        if self._replay is not None:
+            return self._enter_analysis(self._replay, options)
+        if self.controller.is_ended():
+            try:
+                source = self.controller.capture_match_record()
+            except Ki2SaveError as exc:
+                return self._reject_replay_request(str(exc))
+            return self._prepare_replay(source, analysis=options)
+        return self._enter_analysis(None, options)
+
+    def _enter_analysis(self, replay: ReplaySession | None, options: _AnalysisOptions) -> bool:
+        study = AnalysisStudy(self.analysis_controller, replay)
+        if not study.open(*options):
+            return False
+        self._analysis = study
+        self._analysis_options = options
+        self._analysis_variation = False
+        self._view_generation += 1
+        self._hide_replay_notice()
+        self._suspend_game_result()
+        self.controller.set_replay_active(True)
+        self.clock_timer.stop()
+        self._analysis_live_last_move = self.board_widget.last_move
+        self.replay_panel.set_navigation_enabled(False)
+        self.analysis_navigation.show_record(replay)
+        self.analysis_navigation.show_position(study, variation_active=False, ending=False)
+        self._right_pages.setCurrentWidget(self.analysis_navigation)
+        self._swap_bottom_panel(self.search_panel, self.analysis_panel, self._last_analysis_panel_height)
+        store_analysis_settings(self.file_actions.dialogs.settings, *options)
+        self._redraw_analysis()
+        self.analysis_navigation.move_list.setFocus()
+        self._update_match_actions()
+        return True
+
+    def _swap_bottom_panel(self, old: QWidget, new: QWidget, height: int | None) -> None:
+        previous = self.search_splitter.sizes()[1]
+        if previous > 0:
+            if old is self.search_panel:
+                self._last_search_panel_height = previous
+            else:
+                self._last_analysis_panel_height = previous
+        old.hide()
+        self.search_splitter.replaceWidget(1, new)
+        old.setParent(self)
+        if new is self.analysis_panel:
+            new.show()
+            available = self.search_splitter.contentsRect().height() - self.search_splitter.handleWidth()
+            requested = height or round(available * 0.32)
+            self.search_splitter.setSizes([max(1, available - requested), max(1, requested)])
+        else:
+            new.hide()
+
+    def _configure_analysis(self) -> None:
+        if self._analysis is None or self._analysis_options is None or self._analysis_leaving:
+            return
+        options = self._choose_analysis_settings(self._analysis_options)
+        if options is not None and self._analysis is not None and not self._analysis_leaving:
+            self._analysis_options = options
+            store_analysis_settings(self.file_actions.dialogs.settings, *options)
+            self.analysis_controller.configure(*options)
+            self._refresh_analysis_panel()
+
+    def _refresh_analysis_panel(self) -> None:
+        study = self._analysis
+        if study is None or self._analysis_options is None:
+            return
+        engine = self.analysis_controller
+        result = study.result()
+        self.analysis_panel.refresh(
+            result.update.snapshot if result is not None else None, engine.state, engine.capabilities,
+            self._analysis_options[1].multipv, previewing=study.preview is not None, ending=self._analysis_leaving,
+            automatic=engine.auto_search, blocked=study.session.availability().reason, error=engine.error,
+        )
+
+    def _redraw_analysis(self) -> None:
+        study = self._analysis
+        if study is None or self._analysis_leaving:
+            return
+        self._analysis_input.clear()
+        view = study.preview.position_at(study.preview_ply) if study.preview is not None else study.session.current.position
+        self.board_widget.set_board(dict(view.board), debug=False)
+        self.board_display_group.set_hands({"black": dict(view.black_hand), "white": dict(view.white_hand)})
+        self.board_display_group.set_turn_side(view.side_to_move)
+        self.board_widget.set_last_move(view.previous_move)
+        self.board_display_group.set_input_enabled(study.preview is None)
+        self.analysis_navigation.show_position(study, self._analysis_variation, ending=False)
+        self._refresh_analysis_panel()
+
+    def _seek_analysis(self, mode: str, ply: int) -> None:
+        study = self._analysis
+        if study is None or self._analysis_leaving:
+            return
+        if mode == "PV":
+            study.seek_preview(ply)
+        elif mode == "仮手順":
+            self._analysis_variation = True
+            if not study.session.seek_variation(ply):
+                study.leave_preview()
+        else:
+            self._analysis_variation = False
+            if not study.session.select_record_ply(ply):
+                study.leave_preview()
+        self._redraw_analysis()
+
+    def _analysis_range(self) -> tuple[str, int, int]:
+        study = self._analysis
+        assert study is not None
+        if study.preview is not None:
+            return "PV", study.preview_ply, len(study.preview.steps)
+        if self._analysis_variation:
+            return "仮手順", study.session.current.variation_ply, len(study.session.variation)
+        return "元棋譜", study.session.record_ply, study.session.record_plies
+
+    def _step_analysis(self, delta: int) -> None:
+        if self._analysis is not None and not self._analysis_leaving:
+            mode, ply, total = self._analysis_range()
+            if 0 <= ply + delta <= total:
+                self._seek_analysis(mode, ply + delta)
+
+    def _analysis_endpoint(self, last: bool) -> None:
+        if self._analysis is not None and not self._analysis_leaving:
+            mode, _, total = self._analysis_range()
+            self._seek_analysis(mode, total if last else 0)
+
+    def _return_analysis_record(self) -> None:
+        if self._analysis is not None:
+            self._seek_analysis("元棋譜", self._analysis.session.record_ply)
+
+    def _preview_analysis_pv(self, rank: int, snapshot: SearchSnapshot) -> None:
+        if self._analysis is not None and not self._analysis_leaving and self._analysis.select_pv(rank, displayed=snapshot):
+            self._redraw_analysis()
+
+    def _adopt_analysis_pv(self) -> None:
+        if self._analysis is not None and not self._analysis_leaving and self._analysis.adopt_preview_position():
+            self._analysis_variation = True
+            self._redraw_analysis()
+
+    def _start_analysis(self) -> None:
+        if self._analysis is not None and not self._analysis_leaving and self._analysis.start():
+            self._redraw_analysis()
+
+    def _stop_analysis(self) -> None:
+        if self._analysis is not None and not self._analysis_leaving:
+            self._analysis.stop()
+            self._refresh_analysis_panel()
+
+    def _analysis_input_position(self) -> Position | None:
+        if self._analysis is None or self._analysis_leaving or self._analysis.preview is not None or self._closing_window:
+            return None
+        return self._analysis.session.current.position.to_position()
+
+    def _apply_analysis_move(self, move: Move) -> bool:
+        if self._analysis is None or self._analysis_leaving or not self._analysis.session.apply_move(move):
+            return False
+        self._analysis_variation = True
+        self._redraw_analysis()
+        return True
+
+    def _draw_analysis_selection(self, square: str | None, targets: tuple[str, ...], piece: str | None) -> None:
+        self.board_widget.set_selected_square(square)
+        self.board_widget.set_legal_target_squares(targets)
+        side = self._analysis.session.current.position.side_to_move if self._analysis is not None else None
+        self._update_hand_selection(side, piece)
+
+    def _show_analysis_promotion(self, square: str | None) -> None:
+        if square is None:
+            self._hide_promotion_buttons()
+        else:
+            self._promotion_square = square
+            self._reposition_promotion_widget()
+
+    def _choose_promotion(self, promote: bool) -> None:
+        if self._analysis is not None:
+            self._analysis_input.choose_promotion(promote)
+        else:
+            self.controller.handle_promotion_choice(promote)
+
+    def leave_analysis(self) -> None:
+        if self._analysis is None or self._analysis_leaving:
+            return
+        self._analysis_leaving = True
+        self.board_display_group.set_input_enabled(False)
+        self._analysis_input.clear()
+        self.analysis_navigation.show_position(self._analysis, self._analysis_variation, ending=True)
+        self._analysis.close()
+        if not self.analysis_controller.busy:
+            self._finish_analysis_exit()
+
+    def _analysis_state_changed(self, state: AnalysisState) -> None:
+        if self._closing_window or self._analysis is None:
+            return
+        if self._analysis_leaving and state is AnalysisState.IDLE:
+            self._finish_analysis_exit()
+        else:
+            self._refresh_analysis_panel()
+
+    def _finish_analysis_exit(self) -> None:
+        if self._analysis is None or self._closing_window:
+            return
+        self._view_generation += 1
+        self._analysis = None
+        self._analysis_options = None
+        self._analysis_leaving = False
+        self.analysis_navigation.set_navigation_enabled(False)
+        self._swap_bottom_panel(self.analysis_panel, self.search_panel, None)
+        self.analysis_panel.clear()
+        if self._replay is not None:
+            self._right_pages.setCurrentWidget(self.replay_panel)
+            self._redraw_replay()
+            self.replay_panel.set_navigation_enabled(True)
+            self.replay_panel.move_list.setFocus()
+        else:
+            self._right_pages.setCurrentIndex(0)
+            self.controller.restore_live_presentation()
+            self.board_widget.set_last_move(self._analysis_live_last_move)
+            self.controller.set_replay_active(False)
+            self.board_display_group.set_input_enabled(True)
+            self.clock_timer.start()
+        self._analysis_live_last_move = None
+        self._update_match_actions()
+        self._refresh_search_panel()
+
     def closeEvent(self, event: QCloseEvent) -> None:
         saves = self.file_actions.saves
         if not self._closing_window:
-            if self._match_dialog_active or not self.file_actions.may_close():
+            if self._match_dialog_active or self._analysis_dialog_active or not self.file_actions.may_close():
                 event.ignore()
                 return
-            preserve_unstarted = self._replay is not None or self._replay_request is not None
+            preserve_unstarted = (self._replay is not None or self._replay_request is not None
+                                  or self._analysis is not None or self.analysis_controller.is_open)
             self._closing_window = True
             self.debug_window.begin_shutdown()
             self._close_discard = self.file_actions._exit_mode == "cancel"
             self.clock_timer.stop()
             self._search_timer.stop()
             self.search_panel.shutdown()
+            self.analysis_panel.shutdown()
+            if self._analysis is not None:
+                self._analysis.close()
+                self.analysis_navigation.set_navigation_enabled(False)
+            self.analysis_controller.close()
             self._match_action_refresh.stop()
             self._cancel_replay_request()
             self._replay = None
@@ -989,6 +1301,7 @@ class MainWindow(QMainWindow):
                 return
 
         if (self.controller.drain_ai_turns() or self._replay_preparation.busy or self.search_panel.busy
+                or self.analysis_controller.busy or self.analysis_panel.busy
                 or saves.busy or self.debug_window.export_busy):
             event.ignore()
             if not self._close_retry.isActive():
@@ -1047,7 +1360,7 @@ class MainWindow(QMainWindow):
             self._update_match_actions()
 
     def _on_match_clicked(self, *, expected_result: tuple[int, int] | None = None) -> None:
-        if (self._closing_window or self._match_dialog_active or self._rematch_dialog_active
+        if (self._analysis is not None or self._closing_window or self._match_dialog_active or self._rematch_dialog_active
                 or self.file_actions.dialog or QApplication.activeModalWidget() is not None):
             return
         self._match_dialog_active = True

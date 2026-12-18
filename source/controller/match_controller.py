@@ -23,6 +23,7 @@ from source.controller.match_clock import MatchClock
 from source.controller.match_search_info import MatchSearchInfo, SearchStatus
 from source.controller.repetition_history import RepetitionEntry, RepetitionHistory
 from source.engine.search_info import SearchContext, SearchEngine, SearchMailbox, SearchPosition
+from source.engine.search_request import SearchRequest, SearchStop
 from source.kifu.live_record import BattleStart
 from source.kifu.model import STANDARD_PLACEMENT_ORIGIN
 from source.debug_log import LogKind
@@ -46,19 +47,6 @@ def validate_ai_move_min_ms(value: object) -> int:
     if type(value) is not int or value not in AI_MOVE_MIN_MS_VALUES:
         raise ValueError("AI着手の最短時間は0、500、1000、2000、3000msのいずれかです。")
     return value
-
-
-@dataclass(frozen=True)
-class SearchRequest:
-    match_id: int
-    search_id: int
-    side: str
-
-
-@dataclass(frozen=True)
-class SearchStop:
-    request: SearchRequest
-    generation: int
 
 
 @dataclass(frozen=True)

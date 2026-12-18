@@ -8,6 +8,7 @@ from threading import Lock
 
 from source.core.move import Move
 from source.core.position import Position
+from source.engine.search_request import AnalysisPositionId
 from source.engine.usi_parser import (
     MAX_SEARCH_CANDIDATES, MAX_SEARCH_INFO_BYTES, BestMoveResponse, RawSearchScore, ScoreBound, ScoreKind, SearchProgress,
     USIIdentity, USISearchInfo,
@@ -34,6 +35,15 @@ class SearchPosition:
             position.move_history[-1] if position.move_history else None,
         )
 
+    def to_position(self) -> Position:
+        """Restore a detached position for legality checks and notation."""
+        position = Position(keep_undo=False)
+        position.board = dict(self.board)
+        position.hands = {"black": dict(self.black_hand), "white": dict(self.white_hand)}
+        position.phase = self.phase
+        position.side_to_move = self.side_to_move
+        return position
+
 
 @dataclass(frozen=True, slots=True)
 class SearchEngine:
@@ -54,6 +64,7 @@ class SearchContext:
     turn_id: int | None = None
     revision: int | None = None
     undo_generation: int | None = None
+    analysis_position_id: AnalysisPositionId | None = None
 
     @property
     def target_ply(self) -> int:
@@ -116,6 +127,11 @@ class RankedSearchResult:
     latest_score: SearchSample | None = None
     latest_pv: SearchSample | None = None
     latest_pair: SearchSample | None = None
+
+    @property
+    def display_sample(self) -> SearchSample | None:
+        """Prefer a paired row. A partial row supplies only the fields it contains."""
+        return self.latest_pair or self.latest_pv or self.latest_score
 
 
 @dataclass(frozen=True, slots=True)

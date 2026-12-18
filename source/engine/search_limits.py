@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 from source.controller.match_clock import MatchClock, Side
+from source.engine.usi_parser import MAX_SEARCH_CANDIDATES
 
 
 FALLBACK_SEARCH_DEPTH = 1
@@ -22,6 +23,13 @@ class SearchMode(Enum):
     DEPTH = "depth"
     NODES = "nodes"
     MOVETIME = "movetime"
+
+
+class AnalysisSearchMode(Enum):
+    MOVETIME = "movetime"
+    DEPTH = "depth"
+    NODES = "nodes"
+    INFINITE = "infinite"
 
 
 SEARCH_MODE_LABELS = {
@@ -89,6 +97,43 @@ def effective_search_settings(clock: MatchClock | None, settings: SearchSettings
     return SearchSettings(SearchMode.DEPTH, FALLBACK_SEARCH_DEPTH)
 
 
+def _fixed_search_limits(settings: SearchSettings) -> tuple[str, int]:
+    assert settings.value is not None
+    if settings.mode == SearchMode.MOVETIME:
+        return f"go movetime {settings.value}", _time_response_timeout_ms(settings.value)
+    assert settings.mode in FIXED_WORK_MODES and settings.response_limit_ms is not None
+    return f"go {settings.mode.value} {settings.value}", settings.response_limit_ms
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisSearchSettings:
+    mode: AnalysisSearchMode = AnalysisSearchMode.MOVETIME
+    value: int | None = None
+    multipv: int = 3
+    response_limit_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, AnalysisSearchMode):
+            raise ValueError("検討の探索方式が不正です。")
+        if type(self.multipv) is not int or not 1 <= self.multipv <= MAX_SEARCH_CANDIDATES:
+            raise ValueError(f"検討の候補数は1〜{MAX_SEARCH_CANDIDATES}の整数で指定してください。")
+        if self.mode is AnalysisSearchMode.INFINITE:
+            if self.value is not None or self.response_limit_ms is not None:
+                raise ValueError("無制限探索には探索値や探索応答期限を指定できません。")
+            return
+        mode = SearchMode(self.mode.value)
+        if self.value is None:
+            value = 1000 if mode is SearchMode.MOVETIME else SEARCH_VALUE_LIMITS[mode][0]
+            object.__setattr__(self, "value", value)
+        SearchSettings(mode, self.value, self.response_limit_ms)
+
+    def limits(self) -> tuple[str, int | None]:
+        if self.mode is AnalysisSearchMode.INFINITE:
+            return "go infinite", None
+        settings = SearchSettings(SearchMode(self.mode.value), self.value, self.response_limit_ms)
+        return _fixed_search_limits(effective_search_settings(None, settings))
+
+
 def build_search_limits(
     clock: MatchClock | None, side: Side, settings: SearchSettings | None = None, *,
     elapsed_ms: int = 0,
@@ -99,12 +144,9 @@ def build_search_limits(
     if implicit and settings.mode == SearchMode.DEPTH:
         return FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS, None
     validate_search_settings(settings, clock.time_mode if clock is not None else "none")
-    if settings.mode == SearchMode.MOVETIME:
-        assert settings.value is not None
-        return f"go movetime {settings.value}", _time_response_timeout_ms(settings.value), None
-    if settings.mode in FIXED_WORK_MODES:
-        assert settings.response_limit_ms is not None
-        return f"go {settings.mode.value} {settings.value}", settings.response_limit_ms, None
+    if settings.mode in (SearchMode.MOVETIME, *FIXED_WORK_MODES):
+        command, timeout = _fixed_search_limits(settings)
+        return command, timeout, None
 
     budget = clock.turn_budget_ms(side) if clock is not None else None
     if clock is None or budget is None:

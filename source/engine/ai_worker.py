@@ -7,11 +7,15 @@ from time import monotonic_ns, perf_counter_ns, time_ns
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
-from source.controller.match_controller import SearchRequest, SearchStop
+from source.core.move import Move
 from source.debug_log import DebugLogInbox, LogContext, LogDirection, LogKind
 from source.engine.search_info import CompleteInfoBuffer, SearchInfoAccumulator, SearchMailbox, SearchUpdate
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
-from source.engine.usi_parser import BestMoveKind, BestMoveResponse, ResponseKind, USIIdentity, USIParser, USIResponse
+from source.engine.search_request import AnalysisSearchRequest, SearchRequest, SearchStop
+from source.engine.usi_parser import (
+    BestMoveKind, BestMoveResponse, MultiPVOption, ResponseKind, USIIdentity, USIParser, USIResponse, USISearchInfo,
+    move_from_usi,
+)
 from source.engine.usi_process import USIProcess
 
 
@@ -51,7 +55,7 @@ class EngineTimeouts:
 
 @dataclass(frozen=True)
 class EngineSearch:
-    request: SearchRequest
+    request: SearchRequest | AnalysisSearchRequest
     position_command: str
     go_command: str = FALLBACK_GO_COMMAND
     response_timeout_ms: int | None = None
@@ -64,9 +68,23 @@ class EngineSearch:
         return self.cancellation is not None and self.cancellation.is_set()
 
 
+@dataclass(frozen=True, slots=True)
+class AnalysisCapabilities:
+    multipv_option: MultiPVOption | None
+    candidate_count: int
+
+
+def _request_identifiers(request: SearchRequest | AnalysisSearchRequest) -> str:
+    if isinstance(request, AnalysisSearchRequest):
+        return f"session_id={request.session_id}, search_id={request.search_id}"
+    return f"match_id={request.match_id}, search_id={request.search_id}"
+
+
 class AIWorker(QObject):
     ready = Signal(int)
     identity_ready = Signal(object)
+    analysis_ready = Signal(int, object, object)
+    analysis_finished = Signal(object)
     move_ready = Signal(object, object)
     resigned = Signal(object)
     search_stopped = Signal(object)
@@ -85,6 +103,7 @@ class AIWorker(QObject):
         arguments: tuple[str, ...] = (),
         timeouts: EngineTimeouts = EngineTimeouts(),
         closing_requested: Event | None = None,
+        analysis_multipv: int | None = None,
     ) -> None:
         super().__init__()
         self.side = side
@@ -92,7 +111,7 @@ class AIWorker(QObject):
         self.arguments = arguments
         self.timeouts = timeouts
         self.state = EngineState.CREATED
-        self._last_completed_request: SearchRequest | None = None
+        self._last_completed_request: SearchRequest | AnalysisSearchRequest | None = None
         self._pause_stop: SearchStop | None = None
         self._closing_requested = closing_requested
         self._active_search: EngineSearch | None = None
@@ -108,9 +127,14 @@ class AIWorker(QObject):
         self._deadline: QTimer | None = None
         self._deadline_ns: int | None = None
         self._identity = USIIdentity()
+        self._analysis_multipv = analysis_multipv
+        self._multipv_seen = False
+        self._multipv_option: MultiPVOption | None = None
+        self._analysis_capabilities = AnalysisCapabilities(None, 1)
+        self._analysis_moves: frozenset[Move] | None = None
         self._debug_inbox: DebugLogInbox | None = None
         self._debug_context: LogContext | None = None
-        self._legacy_debug = True
+        self._legacy_debug = analysis_multipv is None
 
     def set_debug_log(self, inbox: DebugLogInbox, context: LogContext, *, legacy: bool) -> None:
         """Set immutable engine context before moving the worker to its thread."""
@@ -163,7 +187,11 @@ class AIWorker(QObject):
     def search(self, search: EngineSearch) -> None:
         if self._closing_requested is not None and self._closing_requested.is_set():
             return
-        if self.state != EngineState.READY or search.request.side != self.side:
+        if isinstance(search.request, AnalysisSearchRequest):
+            accepted = self._analysis_multipv is not None and search.info_mailbox is not None
+        else:
+            accepted = self._analysis_multipv is None and search.request.side == self.side
+        if self.state != EngineState.READY or not accepted:
             self.search_rejected.emit(search.request, f"探索を受け付けられません: {self.state.name}")
             return
         if search.cancelled:
@@ -190,18 +218,24 @@ class AIWorker(QObject):
             return
         if search.info_mailbox is not None:
             self._search_info = SearchInfoAccumulator(search.info_mailbox.context)
+            if self._analysis_multipv is not None:
+                position = search.info_mailbox.context.position.to_position()
+                self._analysis_moves = frozenset(position.iter_legal_moves())
+                if search.cancelled:
+                    self._complete_search(search.request)
+                    return
         if not self._send(search.go_command):
             return
 
         timeout_ms = search.response_timeout_ms
-        if timeout_ms is None:
+        if timeout_ms is None and self._analysis_multipv is None:
             timeout_ms = self.timeouts.search_ms
         if timeout_ms is not None:
             self._start_deadline(timeout_ms)
             if self._legacy_debug or self._records_debug:
                 self._log(
                     f"探索応答期限: go 送信から {timeout_ms} ms "
-                    f"(match_id={search.request.match_id}, search_id={search.request.search_id})"
+                    f"({_request_identifiers(search.request)})"
                 )
 
     def _start_deadline(self, timeout_ms: int, *, started_ns: int | None = None) -> None:
@@ -237,7 +271,7 @@ class AIWorker(QObject):
             self._pause_stop = stop
             self.stop_search()
 
-    def _complete_search(self, request: SearchRequest) -> None:
+    def _complete_search(self, request: SearchRequest | AnalysisSearchRequest) -> None:
         self._last_completed_request = request
         self._active_search = None
         self._release_search_info()
@@ -343,14 +377,27 @@ class AIWorker(QObject):
             if entry is not None:
                 field, value = entry
                 self._identity = replace(self._identity, **{field: value})
+        elif (self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.OPTION
+              and self._analysis_multipv is not None):
+            if response.text.casefold().split(maxsplit=2)[:2] == ["name", "multipv"]:
+                self._multipv_option = None if self._multipv_seen else USIParser.parse_multipv_option(response.text)
+                self._multipv_seen = True
         elif self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.USI_OK:
             self._transition(EngineState.WAIT_READY_OK, self.timeouts.initialization_ms)
+            if self._analysis_multipv is not None and (option := self._multipv_option) is not None:
+                count = option.select(self._analysis_multipv)
+                self._analysis_capabilities = AnalysisCapabilities(option, count)
+                if not self._send(f"setoption name {option.name} value {count}"):
+                    return
             self._send("isready")
         elif self.state == EngineState.WAIT_READY_OK and response.kind == ResponseKind.READY_OK:
             if self._send("usinewgame"):
                 self._transition(EngineState.READY)
-                self.identity_ready.emit(self._identity)
-                self.ready.emit(self._process.process_id)
+                if self._analysis_multipv is not None:
+                    self.analysis_ready.emit(self._process.process_id, self._identity, self._analysis_capabilities)
+                else:
+                    self.identity_ready.emit(self._identity)
+                    self.ready.emit(self._process.process_id)
         elif response.kind == ResponseKind.BEST_MOVE and self.state in (
             EngineState.SEARCHING, EngineState.STOPPING,
         ):
@@ -379,7 +426,7 @@ class AIWorker(QObject):
         updated = False
         for text in batch:
             info = USIParser.parse_info(text)
-            if info is not None and accumulator.update(info):
+            if info is not None and self._accept_analysis_info(info) and accumulator.update(info):
                 updated = True
         if updated or reply is not None:
             search.info_mailbox.publish(SearchUpdate(accumulator.snapshot(), reply))
@@ -389,6 +436,19 @@ class AIWorker(QObject):
             self._info_timer.stop()
         self._info_buffer.take()
         self._search_info = None
+        self._analysis_moves = None
+
+    def _accept_analysis_info(self, info: USISearchInfo) -> bool:
+        if self._analysis_moves is None:
+            return True
+        if info.rank > self._analysis_capabilities.candidate_count:
+            return False
+        if not info.pv or info.pv[0] in ("resign", "win"):
+            return True
+        try:
+            return move_from_usi(info.pv[0]) in self._analysis_moves
+        except ValueError:
+            return False
 
     def _on_bestmove(self, text: str) -> None:
         search = self._active_search
@@ -430,6 +490,16 @@ class AIWorker(QObject):
             return
 
         response = USIParser.parse_bestmove(text)
+        if self._analysis_multipv is not None:
+            if response.kind is BestMoveKind.INVALID:
+                self._fail("不正なUSI応答: bestmove")
+            elif response.kind is BestMoveKind.MOVE and response.move not in self._analysis_moves:
+                self._fail("エンジンが検討局面の合法手を返しませんでした。")
+            else:
+                self._flush_search_info(reply=response)
+                self._complete_search(search.request)
+                self.analysis_finished.emit(search.request)
+            return
         if response.kind == BestMoveKind.WIN:
             self._fail("未対応のUSI応答: bestmove win")
             return
@@ -510,7 +580,7 @@ class AIWorker(QObject):
         request = self._active_search.request if self._active_search is not None else None
         context = (self._search_debug_context() or self._debug_context) if self._records_debug else None
         if self._legacy_debug:
-            identifiers = f" (match_id={request.match_id}, search_id={request.search_id})" if request else ""
+            identifiers = f" ({_request_identifiers(request)})" if request else ""
             self.debug_log.emit(f"[{self.side}] 通信エラー: {message}{identifiers}")
         self._flush_search_info()
         self.error.emit(request, message)

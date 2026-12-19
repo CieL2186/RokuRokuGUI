@@ -9,6 +9,7 @@ from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,6 +30,7 @@ from source.controller.analysis_study import AnalysisStudy
 from source.controller.game_controller import GameController
 from source.controller.game_result import GameResult
 from source.controller.match_controller import GameState
+from source.controller.record_analysis_controller import RecordAnalysisController, RecordAnalysisState
 from source.core.position import Position
 from source.engine.search_info import SearchSnapshot
 from source.engine.search_limits import AnalysisSearchSettings
@@ -47,16 +49,22 @@ from source.gui.game_result_dialog import GameResultDialog
 from source.gui.game_result_preferences import load_show_game_result, store_show_game_result
 from source.gui.kifu_io import KifuFileActions
 from source.gui.kifu_save_manager import AUTOSAVE_LIMIT, AutoSaveState
+from source.gui.record_analysis_io import RecordAnalysisIO
+from source.gui.record_analysis_panel import RecordAnalysisPanel
+from source.gui.record_analysis_settings import RecordAnalysisSettingsDialog
 from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
 from source.gui.evaluation_graph import EvaluationGraphData
 from source.gui.search_info_panel import SearchInfoPanel
 from source.core.move import Move
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
+from source.kifu.file_identity import inspect_target
 from source.kifu.ki2_reader import Ki2LoadResult
 from source.kifu.autosave import AutosaveSettings
 from source.kifu.live_record import CapturedGameRecord, CapturedPlacementRecord
 from source.kifu.placement_file import PlacementLoadResult
+from source.kifu.record_analysis import RecordAnalysis
+from source.kifu.record_analysis_file import RecordAnalysisArchive
 from source.kifu.replay import PreparedReplay, ReplayCancelled, ReplaySession, ReplaySource
 
 
@@ -140,6 +148,13 @@ class MainWindow(QMainWindow):
         self._search_visible = False
         self._last_search_panel_height: int | None = None
         self._last_analysis_panel_height: int | None = None
+        self._last_record_panel_height: int | None = None
+        self._record_panel_active = False
+        self._record_analysis_panel: RecordAnalysisPanel | None = None
+        self._record_options: _AnalysisOptions | None = None
+        self._record_study: tuple[ReplaySession, int, _AnalysisOptions] | None = None
+        self._record_saved: tuple[RecordAnalysis, int, Path] | None = None
+        self._record_load: tuple[Path, RecordAnalysisArchive] | None = None
         self._analysis: AnalysisStudy | None = None
         self._analysis_options: _AnalysisOptions | None = None
         self._analysis_leaving = False
@@ -209,6 +224,9 @@ class MainWindow(QMainWindow):
             on_game_result=self._on_game_result,
         )
         self.analysis_controller = AnalysisController(self, can_open=self._can_open_analysis)
+        self.record_analysis_controller = RecordAnalysisController(self)
+        self._record_io = RecordAnalysisIO(self)
+        self._record_io.completed.connect(self._record_file_finished)
         self._analysis_input = AnalysisBoardInput(
             self._analysis_input_position, self._apply_analysis_move, self._draw_analysis_selection,
             self._show_analysis_promotion, lambda message: self.statusBar().showMessage(message, 2500),
@@ -248,6 +266,8 @@ class MainWindow(QMainWindow):
         self.resign_action.triggered.connect(self._on_resign_clicked)
         self.analysis_action = self.match_operations_menu.addAction("AI検討…")
         self.analysis_action.triggered.connect(self.request_analysis)
+        self.record_analysis_action = self.match_operations_menu.addAction("棋譜解析")
+        self.record_analysis_action.triggered.connect(self.show_record_analysis)
 
         view_menu = menu_bar.addMenu("表示(&V)")
 
@@ -390,6 +410,7 @@ class MainWindow(QMainWindow):
         self.undo_button.clicked.connect(self._on_undo_clicked)
         self.replay_panel.seek_requested.connect(self.seek_replay)
         self.replay_panel.return_requested.connect(self.leave_replay)
+        self.replay_panel.analysis_button.clicked.connect(self.show_record_analysis)
         self.replay_notice_button.clicked.connect(self._on_notice_action)
         self.replay_notice_detail_button.clicked.connect(self._on_notice_detail)
 
@@ -416,6 +437,7 @@ class MainWindow(QMainWindow):
         self.analysis_panel.close_requested.connect(self.leave_analysis)
         self.analysis_panel.pv_requested.connect(self._preview_analysis_pv)
         self.analysis_controller.state_changed.connect(self._analysis_state_changed)
+        self.record_analysis_controller.changed.connect(self._record_analysis_changed)
 
     def _update_clock_label(self) -> None:
         if self._replay is not None or self._analysis is not None or self._closing_window:
@@ -456,8 +478,9 @@ class MainWindow(QMainWindow):
         self.status_label.setToolTip(full_text)
         if hasattr(self, "controller"):
             self._update_match_actions()
-            # The status can be sent while the match is still committing its update.
-            self._match_action_refresh.start(0)
+            if not self._closing_window:
+                # The status can be sent while the match is still committing its update.
+                self._match_action_refresh.start(0)
 
     def _update_match_actions(self) -> None:
         controller = self.controller
@@ -475,7 +498,10 @@ class MainWindow(QMainWindow):
         idle_view = self._analysis is None and not self._analysis_dialog_active
         self.interrupt_match_action.setEnabled(idle_view and controller.can_interrupt_match())
         self.resign_action.setEnabled(idle_view and controller.human_turn_to_resign() is not None)
-        self.analysis_action.setEnabled(self._can_open_analysis())
+        self.analysis_action.setEnabled(self._can_open_analysis(allow_record_stop=True))
+        record_available = self._can_show_record_analysis()
+        self.record_analysis_action.setEnabled(record_available)
+        self.replay_panel.analysis_button.setEnabled(record_available)
         self.analysis_action.setStatusTip("未対局、対局終了後、棋譜閲覧中の局面を検討します。")
         self.replay_match_action.setEnabled(
             not self._closing_window and not self._match_dialog_active and controller.is_ended()
@@ -483,7 +509,8 @@ class MainWindow(QMainWindow):
         )
         self.open_kifu_action.setEnabled(self.file_actions.open_unavailable() is None)
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
-        self.match_action.setEnabled(idle_view and not self._closing_window)
+        self.match_action.setEnabled(idle_view and not self._closing_window and not self.record_analysis_controller.busy
+                                     and not self._record_io.busy)
         self.undo_button.setEnabled(idle_view and not self._closing_window and not match.is_paused)
         self._sync_search_panel()
         self._refresh_autosave_status()
@@ -606,8 +633,9 @@ class MainWindow(QMainWindow):
         if self._game_result_key == result.key and self._result_display == _ResultDisplay.NEW:
             self._result_display = (_ResultDisplay.PENDING if result.auto_display and result.interruption is None
                                     else _ResultDisplay.SKIPPED)
-            # 終局通知は対局更新中にも届く。更新を抜けてから表示条件を照合する。
-            self._match_action_refresh.start(0)
+            if not self._closing_window:
+                # 終局通知は対局更新中にも届く。更新を抜けてから表示条件を照合する。
+                self._match_action_refresh.start(0)
 
     def _show_scheduled_game_result(self, key: tuple[int, int]) -> None:
         if self._queued_game_result_key != key:
@@ -788,6 +816,8 @@ class MainWindow(QMainWindow):
             reason = "取得した棋譜が現在局と一致しません。"
         if reason is not None:
             return self._reject_replay_request(reason)
+        if not self._confirm_discard_record_analysis():
+            return False
         self._deferred_replay = None
         self._request_number += 1
         path = source if isinstance(source, Path) else None
@@ -803,6 +833,8 @@ class MainWindow(QMainWindow):
             return "検討を終了してから棋譜を開いてください。"
         if self._closing_window or self._match_dialog_active or self._rematch_dialog_active:
             return "対局設定または終了の処理中は棋譜を開けません。"
+        if self.record_analysis_controller.busy or self._record_io.busy:
+            return "棋譜解析を閉じ、エンジンを回収してから棋譜を開いてください。"
         return self.controller.replay_unavailable(current_match=current_match)
 
     def _show_replay_notice(
@@ -896,6 +928,7 @@ class MainWindow(QMainWindow):
         self._update_match_actions()
 
     def _enter_replay(self, session: ReplaySession) -> None:
+        self._close_record_analysis(discard_confirmed=True)
         self._restore_game_result_key = None
         self._view_generation += 1
         if self._replay is None:
@@ -927,17 +960,21 @@ class MainWindow(QMainWindow):
         self.board_display_group.set_turn_side(frame.side_to_move)
         self.board_widget.set_last_move(session.last_move)
         self.replay_panel.show_ply(session)
+        if self._record_panel_active:
+            self.record_analysis_panel.select_ply(session.ply)
 
     def replay_source(self) -> ReplaySource | None:
         if self._analysis is not None:
             return self._analysis.session.source
         return self._replay.prepared.source if self._replay is not None else None
 
-    def leave_replay(self) -> None:
-        if self._analysis is not None:
+    def leave_replay(self, *, discard_confirmed: bool = False) -> None:
+        if self._analysis is not None or self._record_io.busy:
             return
         self._cancel_replay_request()
         if self._replay is None:
+            return
+        if not self._close_record_analysis(discard_confirmed=discard_confirmed):
             return
         self._view_generation += 1
         self._replay = None
@@ -1010,8 +1047,229 @@ class MainWindow(QMainWindow):
         self.promotion_widget.raise_()
         self.promotion_widget.show()
 
-    def _can_open_analysis(self) -> bool:
+    def _can_show_record_analysis(self) -> bool:
+        return (self._replay is not None and self._analysis is None and not self._analysis_dialog_active
+                and not self.analysis_controller.busy and not self._closing_window and self._replay_request is None
+                and self.file_actions._file_unavailable() is None
+                and (self._record_panel_active or not self.record_analysis_controller.busy))
+
+    @property
+    def record_analysis_panel(self) -> RecordAnalysisPanel:
+        if self._record_analysis_panel is None:
+            panel = RecordAnalysisPanel()
+            panel.setParent(self)
+            panel.hide()
+            panel.start_requested.connect(self._start_record_analysis)
+            panel.stop_requested.connect(self.record_analysis_controller.stop)
+            panel.resume_requested.connect(self._resume_record_analysis)
+            panel.close_requested.connect(self._close_record_analysis)
+            panel.study_requested.connect(self.request_analysis)
+            panel.seek_requested.connect(self.seek_replay)
+            panel.save_requested.connect(self._save_record_analysis)
+            panel.load_requested.connect(self._load_record_analysis)
+            panel.cancel_io_requested.connect(self._record_io.cancel)
+            self._record_analysis_panel = panel
+        return self._record_analysis_panel
+
+    def show_record_analysis(self) -> bool:
+        if not self._can_show_record_analysis() or QApplication.activeModalWidget() is not None:
+            return False
+        if not self._record_panel_active:
+            self._record_panel_active = True
+            self._swap_bottom_panel(self.search_panel, self.record_analysis_panel, self._last_record_panel_height)
+            self.record_analysis_panel.select_ply(self._replay.ply)
+            self._record_analysis_changed()
+        self.record_analysis_panel.start_button.setFocus()
+        return True
+
+    def _start_record_analysis(self) -> bool:
+        batch = self.record_analysis_controller
+        replay = self._replay
+        if (not self._record_panel_active or not self._can_show_record_analysis() or batch.busy or self._record_io.busy
+                or batch.state not in (RecordAnalysisState.IDLE, RecordAnalysisState.COMPLETE, RecordAnalysisState.FAILED)
+                or QApplication.activeModalWidget() is not None):
+            return False
+        default_engine, _ = load_analysis_settings(self.file_actions.dialogs.settings)
+        options = self._record_options or (default_engine, AnalysisSearchSettings())
+        dialog = RecordAnalysisSettingsDialog(self, replay, *options)
+        self._analysis_dialog_active = True
+        self._update_match_actions()
+        try:
+            dialog.exec()
+            selected, selection = dialog.selection, dialog.range
+        finally:
+            self._analysis_dialog_active = False
+            dialog.deleteLater()
+            self._update_match_actions()
+        if selected is None or replay is not self._replay or not self._can_show_record_analysis():
+            return False
+        if not self._confirm_discard_record_analysis():
+            return False
+        if batch.state is not RecordAnalysisState.IDLE:
+            batch.close()
+        self._record_saved = None
+        engine, settings = selected
+        self._record_options = selected
+        return batch.open(replay.prepared, engine, selection=selection, settings=settings)
+
+    def _close_record_analysis(self, *, discard_confirmed: bool = False) -> bool:
+        if not self._record_panel_active:
+            return True
+        if (self._record_io.busy or self._record_load is not None
+                or (not discard_confirmed and not self._confirm_discard_record_analysis())):
+            return False
+        self._record_panel_active = False
+        self._record_study = None
+        self._record_saved = None
+        self.record_analysis_panel.suspend()
+        self._swap_bottom_panel(self.record_analysis_panel, self.search_panel, None)
+        self.record_analysis_controller.close()
+        self._update_match_actions()
+        return True
+
+    def _record_analysis_saved(self) -> bool:
+        analysis = self.record_analysis_controller.analysis
+        saved = self._record_saved
+        return analysis is not None and saved is not None and saved[0] is analysis and saved[1] == analysis.revision
+
+    def _confirm_discard_record_analysis(self) -> bool:
+        analysis = self.record_analysis_controller.analysis
+        if analysis is None or not analysis.processed_count or self._record_analysis_saved():
+            return True
+        with self.file_actions._using_dialog("analysis_discard"):
+            return self.file_actions.dialogs.confirm("未保存の解析結果", "未保存の棋譜解析結果を破棄しますか？", "破棄する")
+
+    def _can_use_record_files(self) -> bool:
+        return (self._record_panel_active and self._can_show_record_analysis() and not self._record_io.busy
+                and self._record_load is None and self._record_study is None
+                and self.record_analysis_controller.state in (
+                    RecordAnalysisState.IDLE, RecordAnalysisState.PAUSED,
+                    RecordAnalysisState.FAILED, RecordAnalysisState.COMPLETE,
+                ))
+
+    def _choose_record_file(self, *, save: bool) -> Path | None:
+        saved = self._record_saved
+        origin = getattr(self._replay.prepared.source, "file_source", None)
+        proposed = saved[2] if saved is not None else (
+            origin.path.with_suffix(".analysis.json") if origin is not None else Path("棋譜解析.analysis.json")
+        )
+        with self.file_actions._using_dialog("analysis_file"):
+            if save:
+                name, _ = QFileDialog.getSaveFileName(self, "解析結果を保存", str(proposed), "棋譜解析結果 (*.json)",
+                                                      options=QFileDialog.Option.DontConfirmOverwrite)
+            else:
+                name, _ = QFileDialog.getOpenFileName(self, "解析結果を読み込む", str(proposed), "棋譜解析結果 (*.json)")
+        if not name:
+            return None
+        selected = Path(name).absolute()
+        return selected.with_suffix(".json") if save and not selected.suffix else selected
+
+    def _save_record_analysis(self) -> None:
+        batch = self.record_analysis_controller
+        analysis = batch.analysis
+        if analysis is None or not self._can_use_record_files():
+            return
+        path = self._choose_record_file(save=True)
+        if path is None or batch.analysis is not analysis or not self._can_use_record_files():
+            return
+        try:
+            expected = inspect_target(path)
+        except OSError as exc:
+            self._record_file_error(exc, path, "解析結果を保存できません")
+            return
+        if expected is not None:
+            with self.file_actions._using_dialog("analysis_overwrite"):
+                if not self.file_actions.dialogs.confirm("解析結果の上書き", f"{path.name} を置き換えますか？", "上書きする"):
+                    return
+        self._record_io.save(path, RecordAnalysisArchive(analysis, batch.archive_engine), expected)
+        self._record_analysis_changed()
+
+    def _load_record_analysis(self) -> None:
+        replay = self._replay
+        if replay is None or not self._can_use_record_files():
+            return
+        path = self._choose_record_file(save=False)
+        if path is None or replay is not self._replay or not self._can_use_record_files():
+            return
+        self._record_io.load(path, replay.prepared)
+        self._record_analysis_changed()
+
+    def _record_file_error(self, error: Exception, path: Path, title: str) -> None:
+        with self.file_actions._using_dialog("analysis_file_error"):
+            self.file_actions._error(title, error, path)
+
+    def _record_file_finished(self, operation, path, archive, error) -> None:
+        if isinstance(error, ReplayCancelled):
+            self.statusBar().showMessage("解析結果のファイル処理を取り消しました。", 4000)
+        elif error is not None:
+            title = "解析結果を保存できません" if operation == "save" else "解析結果を読み込めません"
+            self._record_file_error(error, path, title)
+        elif operation == "save":
+            self._record_saved = archive.analysis, archive.revision, path
+        elif self._confirm_discard_record_analysis():
+            self._record_load = path, archive
+            self.record_analysis_controller.close()
+        self._record_analysis_changed()
+
+    def _choose_record_resume_engine(self) -> AnalysisEngine | None:
+        previous = self._record_options[0].path if self._record_options is not None else ""
+        with self.file_actions._using_dialog("analysis_engine_match"):
+            path, _ = QFileDialog.getOpenFileName(self, "保存時と同じエンジンを選択", previous,
+                                                  "実行ファイル (*.exe);;すべてのファイル (*)")
+        return AnalysisEngine(str(Path(path).absolute())) if path else None
+
+    def _resume_record_analysis(self) -> None:
+        batch = self.record_analysis_controller
+        if not self._can_use_record_files() or not batch.can_resume:
+            return
+        if batch.needs_engine_choice:
+            selected = self._choose_record_resume_engine()
+            if selected is not None and self._can_use_record_files():
+                batch.resume(selected)
+        else:
+            batch.resume()
+
+    def _record_analysis_changed(self) -> None:
+        if self._closing_window:
+            return
+        batch = self.record_analysis_controller
+        if self._record_load is not None and batch.state is RecordAnalysisState.IDLE:
+            (path, archive), self._record_load = self._record_load, None
+            self._record_saved = archive.analysis, archive.revision, path
+            batch.restore(archive.analysis, archive.engine)
+        if self._record_study is not None and not batch.busy:
+            (replay, ply, options), self._record_study = self._record_study, None
+            if replay is self._replay and self._can_open_analysis():
+                self.seek_replay(ply)
+                self._enter_analysis(replay, options)
+        if (self._record_panel_active and self._analysis is None) or batch.state is RecordAnalysisState.IDLE:
+            panel = self.record_analysis_panel
+            file_busy = self._record_io.busy or self._record_load is not None
+            panel.refresh(batch, can_study=self._can_open_analysis(allow_record_stop=True), file_busy=file_busy)
+            status = "ファイル処理中…" if file_busy else "解析結果は別のJSONに保存できます"
+            if not file_busy and batch.analysis is not None:
+                status = "保存済み" if self._record_analysis_saved() else "未保存"
+                if batch.state is RecordAnalysisState.COMPLETE:
+                    status += "　解析完了"
+                elif batch.state in (RecordAnalysisState.PAUSED, RecordAnalysisState.FAILED):
+                    if batch.needs_engine_choice and batch.can_resume:
+                        status += "　途中結果・閲覧専用（同一エンジンを照合して再開）"
+                    else:
+                        status += "　途中結果・再開可能" if batch.can_resume else "　途中結果・閲覧専用"
+                if self._record_analysis_saved():
+                    status += f"　{self._record_saved[2].name}"
+                if batch.restored:
+                    status += "　プロセス再起動後は探索キャッシュの違いで評価値が変動することがあります。"
+            can_use = self._can_use_record_files()
+            panel.set_archive_status(status, can_save=can_use and batch.analysis is not None,
+                                     can_load=can_use, busy=file_busy)
+        self._update_match_actions()
+
+    def _can_open_analysis(self, *, allow_record_stop: bool = False) -> bool:
         return (self._analysis is None and not self.analysis_controller.busy and not self._analysis_dialog_active
+                and not self._record_io.busy and self._record_load is None
+                and self._record_study is None and (not self.record_analysis_controller.busy
+                    or (allow_record_stop and self._record_panel_active))
                 and self.file_actions._file_unavailable() is None and self._replay_request is None
                 and not self._replay_preparation.busy and self.controller.replay_unavailable() is None)
 
@@ -1028,12 +1286,16 @@ class MainWindow(QMainWindow):
             self._update_match_actions()
 
     def request_analysis(self) -> bool:
-        if not self._can_open_analysis() or QApplication.activeModalWidget() is not None:
+        if not self._can_open_analysis(allow_record_stop=True) or QApplication.activeModalWidget() is not None:
             return False
         options = self._choose_analysis_settings(load_analysis_settings(self.file_actions.dialogs.settings))
-        if options is None or not self._can_open_analysis():
+        if options is None or not self._can_open_analysis(allow_record_stop=True):
             return False
         if self._replay is not None:
+            if self._record_panel_active and self.record_analysis_controller.busy:
+                self._record_study = self._replay, self._replay.ply, options
+                self.record_analysis_controller.stop(release_engine=True)
+                return True
             return self._enter_analysis(self._replay, options)
         if self.controller.is_ended():
             try:
@@ -1060,7 +1322,9 @@ class MainWindow(QMainWindow):
         self.analysis_navigation.show_record(replay)
         self.analysis_navigation.show_position(study, variation_active=False, ending=False)
         self._right_pages.setCurrentWidget(self.analysis_navigation)
-        self._swap_bottom_panel(self.search_panel, self.analysis_panel, self._last_analysis_panel_height)
+        if self._record_panel_active:
+            self.record_analysis_panel.suspend()
+        self._swap_bottom_panel(self.search_splitter.widget(1), self.analysis_panel, self._last_analysis_panel_height)
         store_analysis_settings(self.file_actions.dialogs.settings, *options)
         self._redraw_analysis()
         self.analysis_navigation.move_list.setFocus()
@@ -1072,12 +1336,14 @@ class MainWindow(QMainWindow):
         if previous > 0:
             if old is self.search_panel:
                 self._last_search_panel_height = previous
+            elif old is self._record_analysis_panel:
+                self._last_record_panel_height = previous
             else:
                 self._last_analysis_panel_height = previous
         old.hide()
         self.search_splitter.replaceWidget(1, new)
         old.setParent(self)
-        if new is self.analysis_panel:
+        if new is not self.search_panel:
             new.show()
             available = self.search_splitter.contentsRect().height() - self.search_splitter.handleWidth()
             requested = height or round(available * 0.32)
@@ -1237,7 +1503,11 @@ class MainWindow(QMainWindow):
         self._analysis_options = None
         self._analysis_leaving = False
         self.analysis_navigation.set_navigation_enabled(False)
-        self._swap_bottom_panel(self.analysis_panel, self.search_panel, None)
+        if self._record_panel_active:
+            self._swap_bottom_panel(self.analysis_panel, self.record_analysis_panel, self._last_record_panel_height)
+            self._record_analysis_changed()
+        else:
+            self._swap_bottom_panel(self.analysis_panel, self.search_panel, None)
         self.analysis_panel.clear()
         if self._replay is not None:
             self._right_pages.setCurrentWidget(self.replay_panel)
@@ -1257,8 +1527,15 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         saves = self.file_actions.saves
+        record_panel = self._record_analysis_panel
         if not self._closing_window:
-            if self._match_dialog_active or self._analysis_dialog_active or not self.file_actions.may_close():
+            if (self._match_dialog_active or self._analysis_dialog_active or self._record_io.busy or self._record_load is not None
+                    or self.file_actions.dialog is not None):
+                event.ignore()
+                if self._record_io.busy:
+                    self.statusBar().showMessage("解析結果のファイル処理を完了するか取り消してから終了してください。", 4500)
+                return
+            if not self._confirm_discard_record_analysis() or not self.file_actions.may_close():
                 event.ignore()
                 return
             preserve_unstarted = (self._replay is not None or self._replay_request is not None
@@ -1270,6 +1547,11 @@ class MainWindow(QMainWindow):
             self._search_timer.stop()
             self.search_panel.shutdown()
             self.analysis_panel.shutdown()
+            if record_panel is not None:
+                record_panel.shutdown()
+            self._record_study = None
+            self._record_io.shutdown()
+            self.record_analysis_controller.close()
             if self._analysis is not None:
                 self._analysis.close()
                 self.analysis_navigation.set_navigation_enabled(False)
@@ -1302,6 +1584,7 @@ class MainWindow(QMainWindow):
 
         if (self.controller.drain_ai_turns() or self._replay_preparation.busy or self.search_panel.busy
                 or self.analysis_controller.busy or self.analysis_panel.busy
+                or self.record_analysis_controller.busy or (record_panel is not None and record_panel.busy)
                 or saves.busy or self.debug_window.export_busy):
             event.ignore()
             if not self._close_retry.isActive():
@@ -1361,6 +1644,7 @@ class MainWindow(QMainWindow):
 
     def _on_match_clicked(self, *, expected_result: tuple[int, int] | None = None) -> None:
         if (self._analysis is not None or self._closing_window or self._match_dialog_active or self._rematch_dialog_active
+                or self.record_analysis_controller.busy or self._record_io.busy
                 or self.file_actions.dialog or QApplication.activeModalWidget() is not None):
             return
         self._match_dialog_active = True
@@ -1383,9 +1667,11 @@ class MainWindow(QMainWindow):
                     result is None or result.key != expected_result or not self.controller.can_show_game_result()
                 ):
                     return
+                if not self._confirm_discard_record_analysis():
+                    return
 
                 def accepted() -> None:
-                    self.leave_replay()
+                    self.leave_replay(discard_confirmed=True)
                     if "ai_move_min_ms" in settings:
                         store_ai_move_min_ms(preferences, settings["ai_move_min_ms"])
                     if "show_game_result" in settings:

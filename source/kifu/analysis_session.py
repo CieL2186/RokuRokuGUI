@@ -15,13 +15,20 @@ from source.engine.search_info import SearchPosition
 from source.engine.search_request import AnalysisPositionId
 from source.engine.sfen import encode_sfen
 from source.kifu.model import PLACEMENT_PLIES, GameRecord, PlacementOnlyRecord
-from source.kifu.replay import ReplayFrame, ReplaySession, ReplaySource
+from source.kifu.replay import ReplayCancelled, ReplayFrame, ReplaySession, ReplaySource
 
 if TYPE_CHECKING:
     from source.kifu.pv import PVReplay
 
 
 _SESSIONS = count(1)
+
+
+def replay_search_position(replay: ReplaySession) -> SearchPosition:
+    frame = replay.frame
+    hands = frame.hands_for_display()
+    return SearchPosition(tuple(frame.board_for_display().items()), tuple(hands["black"].items()),
+                          tuple(hands["white"].items()), frame.side_to_move, replay.phase, replay.last_move)
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,18 +197,17 @@ class AnalysisSession:
         self._replace_suffix(moves, frames)
         return True
 
-    def availability(self) -> AnalysisAvailability:
+    def availability(self, *, cancelled: Callable[[], bool] | None = None) -> AnalysisAvailability:
+        if cancelled is not None and cancelled():
+            raise ReplayCancelled
         if self._availability is None:
-            self._availability = self._build_target()
+            self._availability = self._build_target(cancelled=cancelled)
         return self._availability
 
     def _anchor_snapshot(self) -> SearchPosition:
         if self._replay is None:
             return SearchPosition.capture(Position(keep_undo=False))
-        frame = self._replay.frame
-        hands = frame.hands_for_display()
-        return SearchPosition(tuple(frame.board_for_display().items()), tuple(hands["black"].items()),
-                              tuple(hands["white"].items()), frame.side_to_move, self._replay.phase, self._replay.last_move)
+        return replay_search_position(self._replay)
 
     def _make_current(self) -> AnalysisPosition:
         position = self._frames[self._variation_ply]
@@ -229,7 +235,7 @@ class AnalysisSession:
         if self._on_change is not None:
             self._on_change()
 
-    def _verify_record_prefix(self, ply: int) -> str | None:
+    def _verify_record_prefix(self, ply: int, *, cancelled: Callable[[], bool] | None) -> str | None:
         if self._replay is None:
             return None
         if self._verification_error is not None and ply >= self._verification_error[0]:
@@ -240,6 +246,8 @@ class AnalysisSession:
         frames = self._replay.prepared.frames
         position = self._verified_position
         for index in range(self._verified_ply + 1, ply + 1):
+            if cancelled is not None and cancelled():
+                raise ReplayCancelled
             phase = "配置" if self._origin_plies + index < PLACEMENT_PLIES else "対局"
             if index and (index > len(self._record_moves) or not position.do_move(self._record_moves[index - 1])):
                 detail = f"元棋譜の{index}手目を合法に再現できません。"
@@ -252,11 +260,11 @@ class AnalysisSession:
             return detail
         return None
 
-    def _build_target(self) -> AnalysisAvailability:
+    def _build_target(self, *, cancelled: Callable[[], bool] | None) -> AnalysisAvailability:
         view = self.current
         if self._origin_command is None:
             return AnalysisAvailability(None, "配置完了時の盤面・持駒・手番を確認できず、USIの開始手数を確定できません。")
-        if detail := self._verify_record_prefix(view.record_ply):
+        if detail := self._verify_record_prefix(view.record_ply, cancelled=cancelled):
             return AnalysisAvailability(None, detail)
 
         anchor = self._frames[0]

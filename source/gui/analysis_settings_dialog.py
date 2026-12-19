@@ -39,7 +39,8 @@ def store_analysis_settings(settings: QSettings, engine: AnalysisEngine, search:
 
 
 class AnalysisSettingsDialog(QDialog):
-    def __init__(self, parent: QWidget, engine: AnalysisEngine, search: AnalysisSearchSettings) -> None:
+    def __init__(self, parent: QWidget, engine: AnalysisEngine, search: AnalysisSearchSettings,
+                 *, finite_only: bool = False) -> None:
         super().__init__(parent)
         self.setWindowTitle("AI検討の設定")
         self.resize(530, 0)
@@ -50,7 +51,7 @@ class AnalysisSettingsDialog(QDialog):
         self.selection: tuple[AnalysisEngine, AnalysisSearchSettings] | None = None
 
         layout = QVBoxLayout(self)
-        form = QFormLayout()
+        form = self.form = QFormLayout()
         layout.addLayout(form)
         self.engine_path = QLineEdit(engine.path, self)
         self.engine_path.setPlaceholderText("66将棋対応のUSI実行ファイル")
@@ -62,7 +63,8 @@ class AnalysisSettingsDialog(QDialog):
         form.addRow("エンジン", path_row)
         self.mode = QComboBox(self)
         for mode, (label, _) in _MODES.items():
-            self.mode.addItem(label, mode.value)
+            if not finite_only or mode is not AnalysisSearchMode.INFINITE:
+                self.mode.addItem(label, mode.value)
         self.mode.setCurrentIndex(self.mode.findData(search.mode.value))
         form.addRow("探索条件", self.mode)
         self.value = QSpinBox(self)

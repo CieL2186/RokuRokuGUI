@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum, auto
+from pathlib import Path
 from threading import Event
 from time import monotonic_ns, perf_counter_ns, time_ns
 
@@ -9,6 +10,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from source.core.move import Move
 from source.debug_log import DebugLogInbox, LogContext, LogDirection, LogKind
+from source.engine.analysis_files import AnalysisFiles, analysis_digest, file_sha256, identify_analysis_files
 from source.engine.search_info import CompleteInfoBuffer, SearchInfoAccumulator, SearchMailbox, SearchUpdate
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
 from source.engine.search_request import AnalysisSearchRequest, SearchRequest, SearchStop
@@ -72,6 +74,7 @@ class EngineSearch:
 class AnalysisCapabilities:
     multipv_option: MultiPVOption | None
     candidate_count: int
+    files: AnalysisFiles | None = None
 
 
 def _request_identifiers(request: SearchRequest | AnalysisSearchRequest) -> str:
@@ -104,6 +107,8 @@ class AIWorker(QObject):
         timeouts: EngineTimeouts = EngineTimeouts(),
         closing_requested: Event | None = None,
         analysis_multipv: int | None = None,
+        identify_files: bool = False,
+        required_files: AnalysisFiles | None = None,
     ) -> None:
         super().__init__()
         self.side = side
@@ -131,6 +136,10 @@ class AIWorker(QObject):
         self._multipv_seen = False
         self._multipv_option: MultiPVOption | None = None
         self._analysis_capabilities = AnalysisCapabilities(None, 1)
+        self._identify_files = identify_files
+        self._required_files = required_files
+        self._binary_hash: str | None = None
+        self._declared_options: list[str] | None = [] if identify_files else None
         self._analysis_moves: frozenset[Move] | None = None
         self._debug_inbox: DebugLogInbox | None = None
         self._debug_context: LogContext | None = None
@@ -167,6 +176,17 @@ class AIWorker(QObject):
         self._info_timer.setSingleShot(True)
         self._info_timer.setInterval(_SEARCH_INFO_FLUSH_MS)
         self._info_timer.timeout.connect(self._flush_search_info)
+
+        if self._identify_files:
+            self._binary_hash = file_sha256(Path(self.engine_path).absolute(), self._closing_requested)
+            if self._closing_requested is not None and self._closing_requested.is_set():
+                self._finish()
+                return
+            required = self._required_files
+            if required is not None and (required.executable_sha256 != self._binary_hash
+                                         or required.arguments_sha256 != analysis_digest(self.arguments)):
+                self._fail("実行ファイルまたは起動条件が保存時のエンジンと一致しません。")
+                return
 
         self._process.started.connect(self._on_started)
         self._process.stdout_line.connect(self._on_stdout)
@@ -379,18 +399,45 @@ class AIWorker(QObject):
                 self._identity = replace(self._identity, **{field: value})
         elif (self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.OPTION
               and self._analysis_multipv is not None):
+            if self._declared_options is not None:
+                if len(self._declared_options) >= 256 or len(response.text) > 4096:
+                    self._declared_options = None
+                else:
+                    self._declared_options.append(response.text)
             if response.text.casefold().split(maxsplit=2)[:2] == ["name", "multipv"]:
                 self._multipv_option = None if self._multipv_seen else USIParser.parse_multipv_option(response.text)
                 self._multipv_seen = True
         elif self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.USI_OK:
+            files = None
+            if self._identify_files:
+                options = tuple(self._declared_options) if self._declared_options is not None else None
+                files = identify_analysis_files(Path(self.engine_path).absolute(), self._binary_hash, self.arguments,
+                                                self._identity, options, self._closing_requested)
+                if self._closing_requested is not None and self._closing_requested.is_set():
+                    return
+                if self._required_files is not None and files != self._required_files:
+                    self._fail("評価ファイルまたはUSI設定を保存時と同一と確認できません。")
+                    return
+            count = 1
+            option = self._multipv_option
             self._transition(EngineState.WAIT_READY_OK, self.timeouts.initialization_ms)
-            if self._analysis_multipv is not None and (option := self._multipv_option) is not None:
+            if self._analysis_multipv is not None and option is not None:
                 count = option.select(self._analysis_multipv)
-                self._analysis_capabilities = AnalysisCapabilities(option, count)
                 if not self._send(f"setoption name {option.name} value {count}"):
                     return
+            self._analysis_capabilities = AnalysisCapabilities(option, count, files)
             self._send("isready")
         elif self.state == EngineState.WAIT_READY_OK and response.kind == ResponseKind.READY_OK:
+            if self._identify_files:
+                engine = Path(self.engine_path).absolute()
+                options = tuple(self._declared_options) if self._declared_options is not None else None
+                files = identify_analysis_files(engine, file_sha256(engine, self._closing_requested), self.arguments,
+                                                self._identity, options, self._closing_requested)
+                if self._closing_requested is not None and self._closing_requested.is_set():
+                    return
+                if files != self._analysis_capabilities.files:
+                    self._fail("初期化中にエンジン・評価ファイル・設定が変更されました。")
+                    return
             if self._send("usinewgame"):
                 self._transition(EngineState.READY)
                 if self._analysis_multipv is not None:

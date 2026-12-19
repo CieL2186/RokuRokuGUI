@@ -5,7 +5,7 @@ from enum import Enum
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGridLayout, QLabel, QPlainTextEdit, QPushButton,
+    QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -201,7 +201,11 @@ class ReplayPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        layout.addWidget(QLabel("棋譜閲覧"))
+        header = QHBoxLayout()
+        header.addWidget(QLabel("棋譜閲覧"), 1)
+        self.analysis_button = QPushButton("棋譜解析")
+        header.addWidget(self.analysis_button)
+        layout.addLayout(header)
         self.names_label = QLabel()
         self.names_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.turn_label = QLabel()

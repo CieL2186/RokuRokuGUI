@@ -12,6 +12,7 @@ from threading import Event
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from source.engine.ai_worker import AIWorker, AnalysisCapabilities, EngineSearch, EngineTimeouts
+from source.engine.analysis_files import AnalysisFiles
 from source.engine.analysis_target import AnalysisTarget
 from source.engine.search_info import SearchContext, SearchEngine, SearchMailbox, SearchUpdate
 from source.engine.search_limits import AnalysisSearchSettings
@@ -56,17 +57,21 @@ class AnalysisController(QObject):
     """GUI-thread owner of the worker, the latest target and the visible result."""
 
     state_changed = Signal(object)
+    search_completed = Signal(object)
+    engine_reaped = Signal()
     _search_requested = Signal(object)
     _stop_requested = Signal(object)
     _shutdown_requested = Signal()
 
     def __init__(
         self, parent: QObject | None = None, *, can_open: Callable[[], bool] | None = None,
-        timeouts: EngineTimeouts = EngineTimeouts(), debounce_ms: int = 50,
+        timeouts: EngineTimeouts = EngineTimeouts(), debounce_ms: int = 50, identify_files: bool = False,
     ) -> None:
         super().__init__(parent)
         self._can_open = can_open
         self._timeouts = timeouts
+        self._identify_files = identify_files
+        self._required_files: AnalysisFiles | None = None
         self._state = AnalysisState.IDLE
         self._sessions = count(1)
         self._searches = count(1)
@@ -124,6 +129,10 @@ class AnalysisController(QObject):
         return self._capabilities
 
     @property
+    def identity(self) -> USIIdentity | None:
+        return self._identity
+
+    @property
     def error(self) -> str | None:
         return self._error
 
@@ -138,13 +147,14 @@ class AnalysisController(QObject):
 
     def open(
         self, engine: AnalysisEngine, target: AnalysisTarget | None = None, *,
-        settings: AnalysisSearchSettings = AnalysisSearchSettings(),
+        settings: AnalysisSearchSettings = AnalysisSearchSettings(), required_files: AnalysisFiles | None = None,
     ) -> bool:
         if self.is_open or self.busy or (self._can_open is not None and not self._can_open()):
             return False
         self._session_id = next(self._sessions)
         self._position_revision = 1
         self._engine = engine
+        self._required_files = required_files
         self._settings = settings
         self._target = target
         return self.start()
@@ -228,6 +238,7 @@ class AnalysisController(QObject):
         self._worker = AIWorker(
             "analysis", self._engine.path, arguments=self._engine.arguments,
             timeouts=self._timeouts, closing_requested=self._closing, analysis_multipv=self._settings.multipv,
+            identify_files=self._identify_files, required_files=self._required_files,
         )
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.start)
@@ -316,9 +327,11 @@ class AnalysisController(QObject):
         if (not self._accept_signal() or self._active is None or self._active.request != request
                 or self._stop is not None or not self._is_current(request)):
             return
-        self._result = AnalysisResult(request, self._active.mailbox.close())
+        result = AnalysisResult(request, self._active.mailbox.close())
+        self._result = result
         self._active = None
         self._advance()
+        self.search_completed.emit(result)
 
     @Slot(object)
     def _on_stopped(self, stop: SearchStop) -> None:
@@ -360,9 +373,11 @@ class AnalysisController(QObject):
             self._restart_after_reap = False
             self._error = None
             self._start_engine()
+            return
         elif not self.is_open:
             self._set_state(AnalysisState.IDLE)
         else:
             if self._error is None:
                 self._error = "検討エンジンが終了しました。"
             self._set_state(AnalysisState.FAILED)
+        self.engine_reaped.emit()

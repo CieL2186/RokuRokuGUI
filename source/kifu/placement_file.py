@@ -11,7 +11,7 @@ from source.kifu.ki2_diagnostics import Ki2ErrorKind, Ki2ReadError, check_cancel
 from source.kifu.ki2_metadata import (
     _RESULT_CONVERTERS, _SETTINGS_FIELDS, _DepthLimit, _UnsupportedField, _check_annotation_content,
     _decode_json_object, _decode_model, _decode_placement, _decode_settings, _encode_fields,
-    _object, _only_fields, _placement_payload, _player,
+    _object, _only_fields, _phase_search_payload, _placement_payload, _player,
 )
 from source.kifu.ki2_reader import Ki2FileSource, read_kifu_file
 from source.kifu.model import PlacementOnlyRecord, RecordedPlayer, RecordedResult
@@ -20,6 +20,7 @@ from source.kifu.model import PlacementOnlyRecord, RecordedPlayer, RecordedResul
 PLACEMENT_SUFFIX = ".rrkifu"
 PLACEMENT_FORMAT = "RokuRokuGUI.PlacementRecord"
 PLACEMENT_FILE_VERSION = 1
+PHASE_SEARCH_FILE_VERSION = 2
 MAX_PLACEMENT_FILE_BYTES = 64 * 1024
 
 
@@ -74,7 +75,7 @@ def _decode_record(document: dict[str, object], source_name: str | None) -> Plac
     version = document.get("version")
     if type(version) is not int:
         raise ValueError("配置棋譜のバージョンには整数が必要です。")
-    if version != PLACEMENT_FILE_VERSION:
+    if version not in (PLACEMENT_FILE_VERSION, PHASE_SEARCH_FILE_VERSION):
         raise Ki2ReadError(Ki2ErrorKind.UNSUPPORTED_METADATA_VERSION, f"配置棋譜v{version}には対応していません。",
                            source_name=source_name)
     _only_fields(document, ("format", "version", "placement_record", "players", "started_at", "result", "metadata"),
@@ -91,16 +92,21 @@ def _decode_record(document: dict[str, object], source_name: str | None) -> Plac
         if started_at.isoformat() != raw_date:
             raise ValueError("開始日時にはISO 8601の日時が必要です。")
     raw_metadata = document.get("metadata")
+    phase_search = None
     if raw_metadata is not None:
         raw_metadata = _object(raw_metadata, "metadata")
-        _only_fields(raw_metadata, _SETTINGS_FIELDS, "metadata")
+        allowed = (*_SETTINGS_FIELDS, "phase_search") if version == PHASE_SEARCH_FILE_VERSION else _SETTINGS_FIELDS
+        _only_fields(raw_metadata, allowed, "metadata")
+        phase_search = raw_metadata.get("phase_search")
+    if version == PHASE_SEARCH_FILE_VERSION and phase_search is None:
+        raise ValueError("配置棋譜v2にはフェーズ別探索条件が必要です。")
     return PlacementOnlyRecord(
         _decode_placement(document.get("placement_record"), complete=False),
         black=_player(players.get("black"), include_name=True),
         white=_player(players.get("white"), include_name=True),
         started_at=started_at,
         result=_decode_model(RecordedResult, document.get("result"), converters=_RESULT_CONVERTERS, required=("state",)),
-        metadata=_decode_settings(raw_metadata) if raw_metadata is not None else None,
+        metadata=_decode_settings(raw_metadata, phase_search=phase_search) if raw_metadata is not None else None,
     )
 
 
@@ -119,4 +125,7 @@ def encode_placement_file(record: PlacementOnlyRecord) -> bytes:
         document["started_at"] = record.started_at.isoformat()
     if record.metadata is not None:
         document["metadata"] = _encode_fields(record.metadata, _SETTINGS_FIELDS)
+        if record.metadata.phase_search is not None:
+            document["version"] = PHASE_SEARCH_FILE_VERSION
+            document["metadata"]["phase_search"] = _phase_search_payload(record.metadata.phase_search)
     return (json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8", errors="strict")

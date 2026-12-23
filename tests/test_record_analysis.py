@@ -21,7 +21,7 @@ from source.kifu.record_analysis import (
 )
 from source.kifu.replay import ReplayCancelled, ReplaySession, prepare_replay
 from qt_test_support import run_events_for, wait_for_qt
-from test_analysis_controller import FIXTURE, MULTIPV, target
+from test_analysis_controller import ENABLE_WDL, FIXTURE, MULTIPV, target
 from test_analysis_session import HISTORY, MATE_HISTORY, context, history_replay, old_replay
 from test_ki2_reader import standard_document
 from test_placement_files import placement_capture
@@ -160,6 +160,28 @@ class RecordAnalysisControllerTest(unittest.TestCase):
         self.assertEqual(analysis.result(13).score.value, -113)
         self.assertEqual([candidate.rank for candidate in analysis.result(0).candidates], [1, 2, 3])
         self.assertEqual(analysis.actual_move(0), move_from_usi(HISTORY[0]))
+
+    def test_record_analysis_negotiates_and_receives_wdl_at_each_root(self):
+        updates = []
+        self.controller._search.search_completed.connect(lambda result: updates.append(result.update.snapshot))
+        self.open(mode="wdl", selection=between(11, 13))
+        self.wait_complete()
+        self.assertEqual(self.commands()[:4], ["usi", "setoption name MultiPV value 3", ENABLE_WDL, "isready"])
+        self.assertEqual([snapshot.context.confirmed_plies for snapshot in updates], [11, 12, 13])
+        self.assertEqual(len({snapshot.context.analysis_position_id for snapshot in updates}), 3)
+        self.assertEqual(len({snapshot.context.search_id for snapshot in updates}), 3)
+        self.assertEqual(len({snapshot.context.engine for snapshot in updates}), 1)
+        for snapshot, (phase, side, wins) in zip(
+            updates, (("placement", "white", 230), ("match", "black", 650), ("match", "white", 230)), strict=True,
+        ):
+            first, second, third = snapshot.candidates
+            self.assertEqual(snapshot.context.position.side_to_move, side)
+            self.assertEqual(first.latest_wdl.black_wdl.phase, phase)
+            self.assertEqual(first.latest_wdl.black_wdl.win, wins)
+            self.assertEqual(first.latest_wdl.black_wdl.draw, 120)
+            self.assertIsNone(second.latest_wdl)
+            self.assertIsNone(third.latest_wdl)
+        self.assertEqual(self.controller.analysis.result(13).score.value, -113)
 
     def test_legacy_range_sends_sfen_and_only_known_moves_with_fixed_nodes(self):
         replay = history_replay(games_plies=14)

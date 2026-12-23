@@ -15,7 +15,7 @@ from source.kifu.model import (
     KI2_METADATA_VERSION, PLACEMENT_PLIES, ClockMode, ClockSampleKind, EngineIdentity, GameRecord,
     ImpasseScore, PlacementHistory, PlacementMove, PlayerKind, RecordMetadata,
     RecordedAdjudication, RecordedClockSettings, RecordedClockSnapshot, RecordedEndReason,
-    RecordedEndSettings, RecordedPlayer, RecordOutcome, RecordState, SeatTimes,
+    RecordedEndSettings, RecordedPhaseSearch, RecordedPlayer, RecordedSearchPhases, RecordOutcome, RecordState, SeatTimes,
 )
 
 
@@ -162,13 +162,17 @@ def _decode_model(model, raw, *, converters=None, required=()):
     })
 
 
+def _search_settings(raw: object) -> SearchSettings:
+    return _decode_model(SearchSettings, raw, converters={"mode": SearchMode}, required=("mode",))
+
+
 def _player(raw: object, *, include_name: bool = False) -> RecordedPlayer:
     data = _object(raw, "対局者の追加情報")
     _only_fields(data, (*_PLAYER_FIELDS, "name") if include_name else _PLAYER_FIELDS, "対局者の追加情報")
     return _decode_model(RecordedPlayer, data, converters={
         "kind": PlayerKind,
         "engine": lambda obj: _decode_model(EngineIdentity, obj),
-        "search": lambda obj: _decode_model(SearchSettings, obj, converters={"mode": SearchMode}, required=("mode",)),
+        "search": _search_settings,
     })
 
 
@@ -179,7 +183,7 @@ _RESULT_CONVERTERS = {
 }
 
 
-def _decode_settings(data: dict[str, object]) -> RecordMetadata:
+def _decode_settings(data: dict[str, object], *, phase_search: object = None) -> RecordMetadata:
     settings = data.get("clock_settings")
     snapshot = data.get("clock_snapshot")
     end_settings = data.get("end_settings")
@@ -198,10 +202,11 @@ def _decode_settings(data: dict[str, object]) -> RecordMetadata:
             "repetition_adjudication": RecordedAdjudication,
             "mutual_entry_adjudication": RecordedAdjudication,
         }) if end_settings is not None else None,
+        phase_search=_decode_phase_search(phase_search) if phase_search is not None else None,
     )
 
 
-def _known_metadata(data: dict[str, object], plies: int | None, version: int) -> ParsedMetadata:
+def _known_metadata(data: dict[str, object], plies: int | None, version: int, *, phase_search: object) -> ParsedMetadata:
     result = data.get("result")
     players = data.get("players") or {}
     _only_fields(players, ("black", "white"), "players")
@@ -213,7 +218,7 @@ def _known_metadata(data: dict[str, object], plies: int | None, version: int) ->
         if result is not None else ResultAnnotations(),
         black=_player(players["black"]) if players.get("black") is not None else RecordedPlayer(),
         white=_player(players["white"]) if players.get("white") is not None else RecordedPlayer(),
-        settings=_decode_settings(data),
+        settings=_decode_settings(data, phase_search=phase_search),
     )
 
 
@@ -246,6 +251,24 @@ def _decode_placement(raw: object, *, complete: bool) -> PlacementHistory:
     return PlacementHistory(data.get("origin_id"), tuple(PlacementMove(*move) for move in moves))
 
 
+def _phase_search_payload(search: RecordedPhaseSearch) -> dict[str, object]:
+    result = _encode_fields(search, ("black", "white", "preset_id"))
+    if search.prescribed_opening is not None:
+        result["prescribed_opening"] = _placement_payload(search.prescribed_opening)
+    return result
+
+
+def _decode_phase_search(raw: object) -> RecordedPhaseSearch:
+    def seat(settings: object) -> RecordedSearchPhases:
+        return _decode_model(RecordedSearchPhases, settings, required=("placement", "match"),
+                             converters={"placement": _search_settings, "match": _search_settings})
+
+    return _decode_model(RecordedPhaseSearch, raw, converters={
+        "black": seat, "white": seat,
+        "prescribed_opening": lambda obj: _decode_placement(obj, complete=False),
+    })
+
+
 def metadata_payload(record: GameRecord) -> dict[str, object]:
     """Project the versioned fields. The basic part already carries names and the footer."""
     data = {"plies": record.plies}
@@ -260,10 +283,15 @@ def metadata_payload(record: GameRecord) -> dict[str, object]:
     )
     if fields_data := _metadata_value(annotations):
         data["result"] = fields_data
+    extras = {}
     if record.metadata is not None:
         data.update(_encode_fields(record.metadata, _SETTINGS_FIELDS))
+        if record.metadata.phase_search is not None:
+            extras["phase_search"] = _phase_search_payload(record.metadata.phase_search)
     if record.placement is not None:
-        data["extras"] = {"placement_record": _placement_payload(record.placement)}
+        extras["placement_record"] = _placement_payload(record.placement)
+    if extras:
+        data["extras"] = extras
     return data
 
 
@@ -311,13 +339,14 @@ def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) ->
                                      f"追加情報v{version}は未対応です。基本部分を表示します。", location),),
                 resave_restrictions=(ResaveRestriction.UNKNOWN_METADATA_VERSION,),
             )
-        parsed = _known_metadata(data, plies, version)
         extras = data.get("extras") or {}
+        parsed = _known_metadata(data, plies, version, phase_search=extras.get("phase_search"))
+        unknown_extras = extras.keys() - {"phase_search"}
         if version == PLACEMENT_METADATA_VERSION:
             if plies is None:
                 raise ValueError("追加情報v2にはpliesが必要です。")
             parsed = replace(parsed, placement=_decode_placement(extras.get("placement_record"), complete=True))
-            extras = extras.keys() - {"placement_record"}
+            unknown_extras.discard("placement_record")
     except _DepthLimit as exc:
         raise Ki2ReadError(Ki2ErrorKind.METADATA_DEPTH, str(exc), source_name=source_name, location=location) from exc
     except _UnsupportedField as exc:
@@ -325,7 +354,7 @@ def parse_metadata(annotation: Ki2Annotation | None, source_name: str | None) ->
     except ValueError as exc:
         raise Ki2ReadError(Ki2ErrorKind.METADATA, str(exc), source_name=source_name, location=location) from exc
 
-    if extras:
+    if unknown_extras:
         return replace(
             parsed,
             warnings=(Ki2Warning(Ki2ErrorKind.UNSUPPORTED_METADATA_FIELD,

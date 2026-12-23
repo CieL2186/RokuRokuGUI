@@ -71,6 +71,8 @@ for entry in sys.stdin:
         print("id name 66 GUI Test USI")
         if mode != "single":
             print("option name MultiPV type spin default 1 min 1 max 8")
+        if mode == "wdl_long":
+            print("option name RokuRokuShowWDL type check default false")
         print("usiok", flush=True)
     elif command.startswith("setoption name MultiPV value "):
         count = int(command.split()[-1])
@@ -91,12 +93,21 @@ for entry in sys.stdin:
         best = choices[0].to_usi() if choices else "resign"
         for rank, move in enumerate(choices[:count], 1):
             pv = line_from(position, move)
-            if mode == "long" and rank == 1 and moves == history[:16]:
+            if mode in ("long", "wdl_long") and rank == 1 and moves == history[:16]:
                 pv = cycle * 70
             elif mode == "bad_tail" and rank == 1:
                 pv = pv[:2] + ["9a9b"]
             score = ("cp 120 lowerbound", "cp -30 upperbound", "mate -3")[min(rank, 3) - 1]
             stats = f"depth {16 - rank} seldepth 24 multipv {rank} nodes 20100 nps 100500 time 200"
+            if mode == "wdl_long":
+                phase = "placement" if position.phase == "配置" else "match"
+                if rank == 1:
+                    print(f"info {stats} score cp 403 pv {move.to_usi()}")
+                    print(f"info {stats} rrwdl v1 fixture-demo.1 {phase} 640 120 240 pv {' '.join(pv)}")
+                    continue
+                if rank == 3:
+                    print(f"info {stats} score {score} rrwdl v1 decisive-v1 {phase} 0 0 1000 pv {' '.join(pv)}")
+                    continue
             if mode == "partial" and rank == 2:
                 print(f"info {stats} score cp 777")
                 print(f"info {stats} pv {' '.join(pv)}")

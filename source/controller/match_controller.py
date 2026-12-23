@@ -148,6 +148,8 @@ class MatchController:
         self.result: MatchResult | None = None
         self._search_id = 0
         self._active_search: SearchRequest | None = None
+        self._reference_prefix: tuple[Move, ...] = ()
+        self._reference_censor_at: int | None = None
         self.search_info = MatchSearchInfo()
         self._now = now or time.perf_counter
         self._schedule_ai_move = schedule_ai_move
@@ -245,6 +247,8 @@ class MatchController:
         self, position: Position | None, *, defer_start: bool,
         end_settings: EndSettings, implicit_start: bool, ai_move_min_ms: int,
     ) -> None:
+        self._reference_prefix = ()
+        self._reference_censor_at = None
         self._ai_move_min_ms = ai_move_min_ms
         self._discard_pending_ai_move()
         self._clear_pause()
@@ -296,6 +300,13 @@ class MatchController:
     def current_player(self):
         return self.black_player if self.current_side() == "black" else self.white_player
 
+    def use_reference_continuation(self, prefix: tuple[Move, ...], censor_at: int) -> None:
+        if self.state != GameState.PREPARING or self.position.move_history:
+            raise ValueError("配布プリセットは対局準備中の初期局面からのみ適用できます。")
+        self._reference_prefix = prefix
+        self._reference_censor_at = censor_at
+        self.end_settings = EndSettings()
+
     @_committing_match_state
     def start_current_turn(self) -> None:
         if self.state != GameState.READY:
@@ -329,6 +340,11 @@ class MatchController:
         if (self.end_settings.mutual_entry_enabled and plies is not None
                 and plies >= self.end_settings.mutual_entry_plies and not self.position.is_in_check()):
             self._adjudicate(EndReason.MUTUAL_ENTRY, self.end_settings.mutual_entry_adjudication)
+            return
+
+        if self._reference_censor_at is not None and len(self.position.move_history) >= self._reference_censor_at:
+            self._end_game(MatchResult(MatchOutcome.NO_OUTCOME, EndReason.INTERRUPTED,
+                                       detail=f"配布プリセットの未決着打ち切り（通算{self._reference_censor_at}手）。"))
             return
 
         player = self.current_player()
@@ -476,6 +492,10 @@ class MatchController:
     def submit_ai_move(self, request: SearchRequest, move: Move) -> bool:
         if not self.is_current_search(request):
             return False
+
+        ply = len(self.position.move_history)
+        if ply < len(self._reference_prefix):
+            move = self._reference_prefix[ply]
 
         due_at = self._ai_move_due_at
         if due_at is None:

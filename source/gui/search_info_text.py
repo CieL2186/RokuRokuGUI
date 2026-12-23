@@ -1,5 +1,5 @@
 from source.engine.search_info import CentipawnScore, MateScore, SearchContext, SearchEngine
-from source.engine.usi_parser import ScoreBound
+from source.engine.usi_parser import ScoreBound, WDLKind, WinDrawLoss
 
 
 SIDE_NAMES = {"black": "先手", "white": "後手"}
@@ -15,6 +15,41 @@ def target_text(context: SearchContext) -> str:
     if context.phase_ply is not None:
         phase += f"{context.phase_ply}手目"
     return f"{phase}・通算{context.target_ply}手目"
+
+
+def search_root_text(context: SearchContext) -> str:
+    phase = context.position.phase
+    if context.phase_ply is not None:
+        plies = context.phase_ply - 1
+        if phase == "対局" and plies == 0 and context.confirmed_plies > 0:
+            return f"配置完了・対局0手（通算{context.confirmed_plies}手確定）"
+        phase += f"{plies}手確定"
+    return f"{phase}（通算{context.confirmed_plies}手確定）"
+
+
+def probability_text(value: int) -> str:
+    return f"{value / 10:.1f}%"
+
+
+def wdl_text(wdl: WinDrawLoss | None, *, compact: bool = False) -> str:
+    values = (("—",) * 3 if wdl is None else
+              tuple(probability_text(value) for value in (wdl.win, wdl.draw, wdl.loss)))
+    labels = ("先手", "引分", "後手") if compact else ("先手勝率", "引き分け確率", "後手勝率")
+    return "　".join(f"{name} {value}" for name, value in zip(labels, values))
+
+
+def wdl_source_text(wdl: WinDrawLoss, engine: SearchEngine) -> str:
+    kind = {
+        WDLKind.DECISIVE: "探索判定", WDLKind.EXPERIMENTAL: "試験的推定",
+        WDLKind.OFFICIAL: "正式な推定", WDLKind.UNCLASSIFIED: "未分類の推定",
+    }[wdl.kind]
+    startup = f"起動世代 {engine.generation}"
+    if engine.run_id is not None:
+        startup += f"・起動ID {engine.run_id[:8]}"
+    label = f"{kind}｜{engine_name(engine)}（{startup}）｜MODEL_ID {wdl.model_id}"
+    if wdl.experimental is not None:
+        label += f"｜照合ID {wdl.experimental.manifest_sha256[:8]}"
+    return label
 
 
 def score_text(score: CentipawnScore | MateScore | None, *, short: bool = False) -> str:

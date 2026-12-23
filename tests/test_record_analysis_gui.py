@@ -1,3 +1,5 @@
+from dataclasses import replace
+import json
 from pathlib import Path
 import os
 import sys
@@ -12,25 +14,28 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from shiboken6 import isValid
 
-from qt_test_support import destroy_widgets, run_events_for, wait_for_qt
+from qt_test_support import capture_wdl_screenshot, destroy_widgets, run_events_for, wait_for_qt
 from source.controller.analysis_controller import AnalysisEngine, AnalysisState
 from source.controller.record_analysis_controller import RecordAnalysisState
 from source.engine.ai_worker import AIWorker
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
+from source.engine.usi_parser import EXPERIMENTAL_MODEL_ID, ExperimentalWDLSource, WinDrawLoss
 from source.gui.main_window import MainWindow
 from source.gui.record_analysis_graph import PlotMark
 from source.gui.record_analysis_settings import RecordAnalysisSettingsDialog
 from source.kifu.ki2_writer import Ki2OutputFormat, Ki2SavePlan, PlacementOutputFormat, save_ki2
 from source.kifu.record_analysis import (
-    PositionAnalysis, PositionAnalysisStatus, RecordAnalysis, RecordAnalysisRange, RecordAnalysisScope, RecordEngineProfile,
+    PositionAnalysis, PositionAnalysisStatus, PositionWinRate, RecordAnalysis, RecordAnalysisRange, RecordAnalysisScope,
+    RecordEngineProfile,
 )
 from source.kifu.record_analysis_file import RecordAnalysisArchive, save_record_analysis
-from test_analysis_controller import FIXTURE, MULTIPV
+from test_analysis_controller import ENABLE_WDL, FIXTURE, MULTIPV
 from test_analysis_gui import analysis_palette
 from test_analysis_session import HISTORY, history_replay
 from test_ki2_reader import standard_document
 from test_placement_files import placement_capture
 from test_record_analysis import between
+from test_record_analysis_file import without_v2_fields, write_archive
 from test_search_info_gui import FIXTURE as MATCH_ENGINE
 
 
@@ -186,6 +191,49 @@ class RecordAnalysisGuiTest(unittest.TestCase):
         QTest.keyClick(graph, Qt.Key.Key_Left)
         self.assert_visible_ply(13)
         self.assertEqual(path.read_bytes(), original)
+
+    def test_wdl_gui_record_switch_select_expand_and_distinguish_gaps(self):
+        self.v2()
+        self.start("wdl_record", bounds=(10, 16))
+        self.wait(lambda: self.batch.state is RecordAnalysisState.FAILED and not self.batch.busy)
+        self.panel.graph_mode.setCurrentIndex(1)
+        series = self.panel.graph.series
+        self.assertTrue(series.win_rate)
+        self.assertEqual(series.placement_boundary, 12)
+        self.assertEqual(series.point_at(9).mark, PlotMark.EXCLUDED)
+        self.assertEqual(series.point_at(13).mark, PlotMark.WDL_MISSING)
+        self.assertEqual(series.point_at(14).mark, PlotMark.DECISIVE)
+        self.assertEqual(series.point_at(15).mark, PlotMark.FAILED)
+        self.assertEqual(series.point_at(16).mark, PlotMark.PENDING)
+        self.assertEqual(series.point_at(12).value, 520)
+        self.assertIn("配置完了・対局0手", series.point_at(12).label)
+        self.assertNotEqual(series.point_at(11).source, series.point_at(12).source)
+        self.select_graph(self.panel.graph, 12)
+        self.assert_visible_ply(12)
+        self.panel.expand_button.click()
+        graph = self.panel._expanded_graph
+        self.assertIs(graph.series, series)
+        self.select_graph(graph, 14)
+        self.assert_visible_ply(14)
+        self.assertEqual(graph.selected, 14)
+        self.panel._expanded_mode.setCurrentIndex(0)
+        self.assertFalse(self.panel.graph.series.win_rate)
+        self.assertEqual(self.panel.graph_mode.currentIndex(), 0)
+        self.panel._expanded_mode.setCurrentIndex(1)
+        self.panel._expanded.close()
+        self.select_kifu(12)
+        self.assert_visible_ply(12)
+        capture_wdl_screenshot(self.window, "04-record-graph")
+        self.panel.tabs.setCurrentIndex(1)
+        self.assertIn("先手勝率 52.0%", self.panel.details.toPlainText())
+        self.assertIn("fixture-demo.1", self.panel.details.toPlainText())
+        self.panel.table.setCurrentIndex(self.panel.table_model.index(13, 0))
+        self.assert_visible_ply(13)
+        self.assertIn("先手勝率 —", self.panel.details.toPlainText())
+        self.panel.resume_button.click()
+        self.wait_complete()
+        self.assertIs(self.panel.graph.series.point_at(15).mark, PlotMark.VALUE)
+        self.assertNotEqual(self.panel.graph.series.point_at(12).source, self.panel.graph.series.point_at(15).source)
 
     def test_settings_apply_ranges_and_disable_unavailable_phases_for_both_old_and_partial(self):
         path = self.root / "partial.rrkifu"
@@ -438,6 +486,165 @@ class RecordAnalysisGuiTest(unittest.TestCase):
         self.assertEqual(len(self.commands("go ")), 5)
         self.assertEqual(sum(line.endswith(HISTORY[10]) for line in self.commands("position")), 1)
         self.assertIn("未保存", self.panel.archive_status.text())
+
+    def test_wdl_json_gui_restores_partial_results_and_keeps_restarted_sources_separate(self):
+        self.v2()
+        self.start("wdl_archive", bounds=(10, 15))
+        self.wait(lambda: len(self.commands("go ")) == 4)
+        self.panel.stop_button.click()
+        self.wait(self.panel.save_button.isEnabled)
+        self.assertIs(self.batch.state, RecordAnalysisState.PAUSED)
+        original = self.batch.analysis.result(12)
+        path = self.root / "wdl-partial.analysis.json"
+        self.file_operation(path, save=True)
+        saved = json.loads(path.read_bytes())
+        self.assertEqual(saved["version"], 2)
+        self.assertTrue(saved["analysis"]["engine"]["wdl_enabled"])
+
+        self.close_window()
+        self._create_window()
+        self.open_file(self.root / "game.ki2")
+        self.window.replay_panel.analysis_button.click()
+        self.file_operation(path, save=False)
+        self.assertTrue(self.batch.needs_engine_choice)
+        self.assertEqual(self.batch.current_ply, 13)
+        self.assertEqual(self.batch.analysis.result(12), original)
+        self.assertEqual(len(self.commands("go ")), 4)
+        self.panel.graph_mode.setCurrentIndex(1)
+        self.select_graph(self.panel.graph, 12)
+        self.assert_visible_ply(12)
+        self.assertEqual(self.panel.graph.series.point_at(12).value, 520)
+        self.assertEqual(self.panel.graph.series.point_at(13).mark, PlotMark.PENDING)
+        capture_wdl_screenshot(self.window, "01-json-v2-reloaded-graph")
+        self.panel.tabs.setCurrentIndex(1)
+        self.wait(lambda: "引き分け確率 100.0%" in self.panel.details.toPlainText()
+                  and "▲６四歩" in self.panel.details.toPlainText())
+        self.assertIn("fixture-candidate.1", self.panel.details.toPlainText())
+        self.assertIn("起動ID " + original.win_rate.engine.run_id[:8], self.panel.details.toPlainText())
+        self.assertEqual(self.panel.table_model.data(self.panel.table_model.index(12, 7)), "52.0%")
+        if os.environ.get("ROKU_WDL_SCREENSHOT_DIR"):
+            self.window.search_splitter.setSizes([370, 385])
+            self.panel.table.parentWidget().setSizes([560, 440])
+        capture_wdl_screenshot(self.window, "02-json-v2-reloaded-candidates")
+
+        with patch.object(self.window, "_choose_record_resume_engine", return_value=self.engine("wdl_archive")):
+            self.panel.resume_button.click()
+        self.wait_complete()
+        result = self.batch.analysis
+        self.assertEqual(result.result(12), original)
+        new = result.result(13).win_rate
+        self.assertEqual(new.wdl.model_id, original.win_rate.wdl.model_id)
+        self.assertEqual(new.engine.generation, original.win_rate.engine.generation)
+        self.assertNotEqual(new.engine.run_id, original.win_rate.engine.run_id)
+        self.assertNotEqual(self.panel.graph.series.point_at(12).source, self.panel.graph.series.point_at(13).source)
+        self.assertEqual(self.panel.graph.series.point_at(14).mark, PlotMark.DECISIVE)
+        self.assertEqual(self.panel.graph.series.point_at(15).mark, PlotMark.WDL_MISSING)
+        self.assertEqual(self.commands().count(ENABLE_WDL), 2)
+        complete = self.root / "wdl-complete.analysis.json"
+        self.file_operation(complete, save=True)
+        rows = result.saved_results()
+        self.file_operation(complete, save=False)
+        self.assertIs(self.batch.state, RecordAnalysisState.COMPLETE)
+        self.assertEqual(self.batch.analysis.saved_results(), rows)
+        self.assertEqual(len(self.commands("go ")), 7)
+
+        invalid = self.root / "broken-wdl.analysis.json"
+        document = json.loads(complete.read_bytes())
+        document["analysis"]["positions"][0]["candidates"][0]["wdl"]["version"] = "v99"
+        write_archive(invalid, document)
+        current = self.batch.analysis
+        with patch.object(self.window, "_record_file_error") as error:
+            self.file_operation(invalid, save=False)
+            error.assert_called_once()
+        self.assertIs(self.batch.analysis, current)
+        self.assertEqual(self.panel.graph.series.point_at(12).value, 520)
+
+    def test_v1_json_gui_resume_preserves_legacy_wdl_off_with_a_capable_engine(self):
+        self.v2()
+        self.start("wdl_archive", bounds=(11, 13))
+        self.wait(lambda: len(self.commands("go ")) == 3)
+        self.panel.stop_button.click()
+        self.wait(self.panel.save_button.isEnabled)
+        modern = self.root / "original-v2.analysis.json"
+        self.file_operation(modern, save=True)
+        legacy = self.root / "original-v1.analysis.json"
+        write_archive(legacy, without_v2_fields(json.loads(modern.read_bytes())))
+        self.file_operation(legacy, save=False)
+        self.panel.graph_mode.setCurrentIndex(1)
+        self.assertEqual(self.panel.graph.series.point_at(12).mark, PlotMark.WDL_MISSING)
+        self.assertEqual(self.batch.analysis.result(12).score.value, 112)
+        with patch.object(self.window, "_choose_record_resume_engine", return_value=self.engine("wdl_archive")):
+            self.panel.resume_button.click()
+        self.wait_complete()
+        self.assertEqual(self.commands().count(ENABLE_WDL), 1)
+        self.assertIs(self.batch.archive_engine.wdl_enabled, False)
+        self.assertIsNone(self.batch.analysis.result(13).win_rate)
+        self.assertEqual(self.batch.analysis.result(13).score.value, -113)
+
+    def test_v2_json_gui_resume_rejects_unavailable_saved_wdl_before_search(self):
+        self.v2()
+        self.start("record_stop_at_boundary", bounds=(11, 13))
+        self.wait(lambda: len(self.commands("go ")) == 2)
+        self.panel.stop_button.click()
+        self.wait(self.panel.save_button.isEnabled)
+        path = self.root / "without-wdl.analysis.json"
+        self.file_operation(path, save=True)
+        document = json.loads(path.read_bytes())
+        document["analysis"]["engine"]["wdl_enabled"] = True
+        write_archive(path, document)
+        self.file_operation(path, save=False)
+        original = self.batch.analysis.saved_results()
+        with patch.object(self.window, "_choose_record_resume_engine",
+                          return_value=self.engine("record_stop_at_boundary")):
+            self.panel.resume_button.click()
+        self.wait(lambda: self.batch.state is RecordAnalysisState.FAILED and not self.batch.busy)
+        self.assertIn("WDLの有効化状態", self.batch.error)
+        self.assertEqual(self.batch.analysis.saved_results(), original)
+        self.assertEqual(len(self.commands("go ")), 2)
+        self.assertTrue(self.batch.needs_engine_choice)
+
+    def test_experimental_gui_json_roundtrip_and_explicit_consent_to_normal_resume(self):
+        self.v2()
+        self.start("wdl", bounds=(4, 4))
+        self.wait_complete()
+        model = self.batch.analysis
+        result = model.result(4)
+        candidate = result.candidates[0]
+        source = ExperimentalWDLSource("e" * 64, "検証用の参考値。正式な精度は未確認です。")
+        estimate = PositionWinRate(result.win_rate.engine,
+                                   WinDrawLoss("v1", EXPERIMENTAL_MODEL_ID, "placement", 530, 100, 370, source),
+                                   result.win_rate.pv_first, candidate.progress.depth)
+        candidate = replace(candidate, progress=replace(candidate.progress, nodes=12_000), win_rate=estimate)
+        archived = RecordAnalysis(model.prepared, between(4, 6), model.settings)
+        archived.store_result(4, replace(result, candidates=(candidate, *result.candidates[1:])))
+        path = self.root / "experimental.analysis.json"
+        save_record_analysis(path, RecordAnalysisArchive(archived, self.batch.archive_engine), None)
+
+        previous_go = self.commands("go ")
+        self.file_operation(path, save=False)
+        self.assertEqual(self.commands("go "), previous_go)
+        self.panel.graph_mode.setCurrentIndex(1)
+        self.select_graph(self.panel.graph, 4)
+        point = self.panel.graph.series.point_at(4)
+        self.assertIs(point.mark, PlotMark.EXPERIMENTAL)
+        self.assertIn("試験的推定", point.label)
+        self.assertIn(source.accuracy, point.label)
+        self.assertEqual(self.panel.table_model.data(self.panel.table_model.index(4, 7)), "参考 53.0%")
+        roundtrip = self.root / "experimental-copy.analysis.json"
+        self.file_operation(roundtrip, save=True)
+        self.assertEqual(json.loads(roundtrip.read_bytes()), json.loads(path.read_bytes()))
+        with patch.object(self.window.file_actions.dialogs, "confirm", return_value=False) as confirm, \
+                patch.object(self.window, "_choose_record_resume_engine") as choose:
+            self.panel.resume_button.click()
+            confirm.assert_called_once()
+            choose.assert_not_called()
+        self.assertEqual(self.commands("go "), previous_go)
+        with patch.object(self.window, "_choose_record_resume_engine", return_value=self.engine("wdl")):
+            self.panel.resume_button.click()
+        self.wait_complete()
+        self.assertEqual(self.batch.analysis.result(4).win_rate, estimate)
+        self.assertIsNone(self.batch.analysis.result(5).win_rate.wdl.experimental)
+        self.assertFalse(any("RokuRokuAllowExperimentalWDL" in cmd for cmd in self.commands()))
 
     def test_view_only_archive_and_failed_read_keep_current_results(self):
         self.v2()

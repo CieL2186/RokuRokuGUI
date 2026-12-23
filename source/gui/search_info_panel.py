@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from source.controller.match_search_info import MatchSearchResult, MatchSearchSnapshot, SearchStatus
 from source.engine.search_info import SearchSample
-from source.gui.evaluation_graph import EvaluationGraph, EvaluationGraphData
+from source.gui.evaluation_graph import EvaluationGraph, GraphData, GraphPoint, WinRatePerspective, graph_mode_control
 from source.gui.pv_conversion import PVConversion, PVRequest
-from source.gui.search_info_text import SIDE_NAMES, engine_name, score_text, target_text
+from source.gui.search_info_text import (
+    SIDE_NAMES, engine_name, score_text, search_root_text, target_text, wdl_source_text, wdl_text,
+)
 from source.kifu.pv import PrincipalVariation, format_principal_variation
 
 
@@ -35,11 +37,13 @@ class _SummaryLabel(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lines: tuple[str, ...] = ()
 
-    def set_lines(self, lines: tuple[str, ...]) -> None:
+    def set_lines(self, lines: tuple[str, ...], details: tuple[str, ...] = ()) -> None:
         if self.lines != lines:
             self.lines = lines
-            self.setToolTip("\n".join(lines).replace("<", "‹").replace(">", "›"))
             self._fit()
+        tooltip = "\n".join((*lines, *details)).replace("<", "‹").replace(">", "›")
+        if tooltip != self.toolTip():
+            self.setToolTip(tooltip)
 
     def _fit(self) -> None:
         metrics = self.fontMetrics()
@@ -102,6 +106,15 @@ class SearchInfoPanel(QWidget):
         self.summaries = {side: _SummaryLabel(self) for side in SIDE_NAMES}
         for label in self.summaries.values():
             header.addWidget(label, 1, Qt.AlignmentFlag.AlignTop)
+        self.experimental_status = _SummaryLabel(self)
+        self.experimental_status.hide()
+        layout.addWidget(self.experimental_status)
+        self.experimental_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.experimental_button = QPushButton("試験の適用条件・精度…")
+        self.experimental_button.hide()
+        self.experimental_button.clicked.connect(self._show_experimental_conditions)
+        header.addWidget(self.experimental_button, alignment=Qt.AlignmentFlag.AlignTop)
+        self._experimental_description = ""
 
         self.details = _DetailArea(self)
         self.details.setFrameShape(QFrame.Shape.NoFrame)
@@ -144,7 +157,11 @@ class SearchInfoPanel(QWidget):
         graph_page = QWidget()
         graph_layout = QVBoxLayout(graph_page)
         graph_layout.setContentsMargins(4, 4, 4, 4)
+        self.graph_mode = graph_mode_control(match=True)
+        self.graph_mode.currentIndexChanged.connect(self._set_graph_mode)
+        graph_layout.addWidget(self.graph_mode, alignment=Qt.AlignmentFlag.AlignLeft)
         self.graph = EvaluationGraph()
+        self.graph.point_selected.connect(self._select_graph_point)
         self.graph.canvas.setMinimumHeight(105)
         graph_layout.addWidget(self.graph, 1)
         self.enlarge = QPushButton("グラフを拡大…")
@@ -163,6 +180,19 @@ class SearchInfoPanel(QWidget):
         self.details.setVisible(expanded)
         self.refresh_requested.emit()
 
+    def set_experimental_status(self, status: str, description: str) -> None:
+        self._experimental_description = description
+        self.experimental_status.set_lines((status,) if status else ())
+        self.experimental_status.setVisible(bool(status))
+        self.experimental_button.setVisible(bool(status))
+
+    def _show_experimental_conditions(self) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("試験的WDLの適用条件と精度")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(self._experimental_description)
+        dialog.exec()
+
     def _change_tab(self, index: int) -> None:
         self.enlarge.setVisible(index == 1)
         self.refresh_requested.emit()
@@ -170,15 +200,33 @@ class SearchInfoPanel(QWidget):
     def _show_enlarged(self) -> None:
         if self._dialog is None:
             self._dialog = QDialog(self, Qt.WindowType.Window)
-            self._dialog.setWindowTitle("AIの評価値グラフ")
+            self._dialog.setWindowTitle("AIの探索グラフ")
             self._dialog.setMinimumSize(430, 320)
             self._dialog.resize(760, 500)
             layout = QVBoxLayout(self._dialog)
+            self._expanded_mode = graph_mode_control(match=True)
+            self._expanded_mode.setCurrentIndex(self.graph_mode.currentIndex())
+            self._expanded_mode.currentIndexChanged.connect(self._set_graph_mode)
+            layout.addWidget(self._expanded_mode, alignment=Qt.AlignmentFlag.AlignLeft)
             self._expanded_graph = EvaluationGraph(expanded=True)
+            self._expanded_graph.point_selected.connect(self._select_graph_point)
+            self._expanded_graph.set_selection(self.graph.selection)
             layout.addWidget(self._expanded_graph)
         self._dialog.show()
         self._dialog.raise_()
         self.refresh_requested.emit()
+
+    def _set_graph_mode(self, index: int) -> None:
+        with QSignalBlocker(self.graph_mode):
+            self.graph_mode.setCurrentIndex(index)
+        if self._dialog is not None:
+            with QSignalBlocker(self._expanded_mode):
+                self._expanded_mode.setCurrentIndex(index)
+        self.refresh_requested.emit()
+
+    @property
+    def win_rate_perspective(self) -> WinRatePerspective | None:
+        return self.graph_mode.currentData()
 
     @property
     def wants_graph(self) -> bool:
@@ -187,11 +235,15 @@ class SearchInfoPanel(QWidget):
             or (self._dialog is not None and self._dialog.isVisible())
         )
 
-    def refresh_graph(self, data: EvaluationGraphData) -> None:
-        if self.graph.isVisible():
-            self.graph.set_data(data)
-        if self._dialog is not None and self._dialog.isVisible():
+    def refresh_graph(self, data: GraphData) -> None:
+        self.graph.set_data(data)
+        if self._expanded_graph is not None:
             self._expanded_graph.set_data(data)
+
+    def _select_graph_point(self, point: GraphPoint) -> None:
+        self.graph.set_selection(point)
+        if self._expanded_graph is not None:
+            self._expanded_graph.set_selection(point)
 
     def clear_graph(self) -> None:
         self.graph.set_data(None)
@@ -234,13 +286,15 @@ class SearchInfoPanel(QWidget):
             seat = seats[side]
             name = SIDE_NAMES[side]
             result = seat.current or seat.previous
+            tooltip = ()
             if side not in engines:
                 lines = (name + "　人間",)
             elif result is None:
-                lines = (f"{name}AI　評価値未取得｜{idle_status}", engines[side])
+                lines = (f"{name}AI　評価値未取得｜{idle_status}", wdl_text(None, compact=True), engines[side])
             else:
                 primary = _primary(result)
                 score = primary.latest_score.black_score if primary is not None and primary.latest_score else None
+                wdl = primary.latest_wdl.black_wdl if primary is not None and primary.latest_wdl else None
                 context = result.update.snapshot.context
                 state = _STATUS_NAMES[result.status] if seat.current is not None else "前回"
                 target = (f"{context.position.phase}{context.phase_ply}手目"
@@ -251,8 +305,15 @@ class SearchInfoPanel(QWidget):
                     previous_score = previous.latest_score.black_score if previous and previous.latest_score else None
                     secondary = (f"前回 {score_text(previous_score, short=True)}"
                                  f"（通算{seat.previous.update.snapshot.context.target_ply}手目）｜{secondary}")
-                lines = (f"{name}AI　{score_text(score, short=True)}｜{state}｜{target}", secondary)
-            label.set_lines(lines)
+                probabilities = wdl_text(wdl, compact=True)
+                if wdl is not None and wdl.is_decisive:
+                    probabilities = "探索判定｜" + probabilities
+                elif wdl is not None and wdl.experimental is not None:
+                    probabilities = "試験的推定｜" + probabilities
+                lines = (f"{name}AI　{score_text(score, short=True)}｜{state}｜{target}", probabilities, secondary)
+                if wdl is not None:
+                    tooltip = wdl_source_text(wdl, context.engine), search_root_text(context)
+            label.set_lines(lines, tooltip)
 
         if not self.isVisible() or not self.details.isVisible() or self.tabs.currentIndex() != 0:
             self._cancel_conversion()
@@ -286,18 +347,23 @@ class SearchInfoPanel(QWidget):
     def _detail_text(self, result: MatchSearchResult | None, end_reason: str | None,
                      converted: PrincipalVariation | None) -> str:
         if result is None:
-            return "選択した探索結果はありません。"
+            return f"選択した探索結果はありません。\n{wdl_text(None)}"
         snapshot = result.update.snapshot
         context = snapshot.context
         progress = snapshot.progress
         primary = _primary(result)
         score = primary.latest_score if primary is not None else None
         pv = primary.latest_pv if primary is not None else None
+        wdl_sample = primary.latest_wdl if primary is not None else None
+        wdl = wdl_sample.black_wdl if wdl_sample is not None else None
         lines = [f"{SIDE_NAMES[context.position.side_to_move]}AI｜{target_text(context)}｜{_STATUS_NAMES[result.status]}"]
         if end_reason is not None:
             lines.append("終局理由　" + _END_NAMES.get(end_reason, "対局終了"))
         score_label = score_text(score.black_score if score is not None else None)
         lines.append(f"評価値（先手基準）　{score_label}" + (f"｜{_sample_label(score)}" if score else ""))
+        lines.append(wdl_text(wdl))
+        if wdl is not None:
+            lines.append(f"{wdl_source_text(wdl, context.engine)}｜{search_root_text(context)}")
         if score is not None and pv is not None and score is not pv:
             lines.append("評価値とPVは別のinfo行から取得")
 
@@ -330,6 +396,7 @@ class SearchInfoPanel(QWidget):
             progress_row = None
         originals = dict.fromkeys(
             "info " + row.raw_text for row in (score.info if score else None, pv.info if pv else None,
+                                              wdl_sample.info if wdl_sample else None,
                                               progress_row) if row is not None
         )
         if originals:

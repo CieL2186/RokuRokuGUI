@@ -12,7 +12,7 @@ from source.controller.analysis_controller import AnalysisState
 from source.engine.ai_worker import AnalysisCapabilities
 from source.engine.search_info import RankedSearchResult, SearchProgress, SearchSnapshot
 from source.gui.pv_conversion import PVConversion, PVRequest
-from source.gui.search_info_text import engine_name, score_text
+from source.gui.search_info_text import engine_name, probability_text, score_text, search_root_text, wdl_source_text, wdl_text
 from source.kifu.pv import PrincipalVariation
 
 
@@ -86,8 +86,8 @@ class AnalysisPanel(QWidget):
             toolbar.addWidget(button)
             button.clicked.connect(signal)
 
-        self.table = QTableWidget(0, 5, self)
-        self.table.setHorizontalHeaderLabels(("順位", "候補手", "評価値（先手基準）", "深さ", "読み筋"))
+        self.table = QTableWidget(0, 6, self)
+        self.table.setHorizontalHeaderLabels(("順位", "候補手", "評価値（先手基準）", "深さ", "読み筋", "先手勝率"))
         self.table.horizontalHeaderItem(2).setToolTip("正の値は先手寄り。≥ は下限、≤ は上限です。")
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -98,6 +98,7 @@ class AnalysisPanel(QWidget):
         for column in range(4):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setMinimumHeight(75)
         layout.addWidget(self.table, 1)
 
@@ -179,15 +180,17 @@ class AnalysisPanel(QWidget):
         requests = {}
         rows = []
         for candidate in snapshot.candidates:
-            sample = candidate.display_sample
+            sample = candidate.analysis_sample
             if sample is not None:
-                rows.append((candidate.rank, sample))
+                wdl = sample.black_wdl if sample is candidate.latest_wdl else None
+                rows.append((candidate.rank, sample, wdl))
                 if sample.info.pv:
                     requests[candidate.rank] = PVRequest(snapshot.context, sample.info.pv, sample.info.pv_truncated)
         self._converted = self._pv.update(requests)
         self._batch_ready = len(self._converted) == len(requests)
         cells = []
-        for rank, sample in rows:
+        wdl_tips = []
+        for rank, sample, wdl in rows:
             converted = self._converted.get(rank)
             lines = _pv_lines(converted)
             if converted is not None:
@@ -196,10 +199,17 @@ class AnalysisPanel(QWidget):
             else:
                 lead = sample.info.pv[0] if sample.info.pv else "未取得"
             pv = "　｜　".join(lines) if lines else ("変換中…" if sample.info.pv else "未取得")
-            cells.append((str(rank), lead, score_text(sample.black_score, short=True), _number(sample.info.progress.depth), pv))
-        if tuple(cells) == self._rendered:
+            win_rate = "—" if wdl is None else ("◆ " if wdl.is_decisive else "") + probability_text(wdl.win)
+            cells.append((str(rank), lead, score_text(sample.black_score, short=True),
+                          _number(sample.info.progress.depth), pv, win_rate))
+            tooltip = wdl_text(wdl)
+            if wdl is not None:
+                tooltip += f"\n{wdl_source_text(wdl, snapshot.context.engine)}\n{search_root_text(snapshot.context)}"
+            wdl_tips.append(tooltip.replace("<", "‹").replace(">", "›"))
+        rendered = tuple(cells), tuple(wdl_tips)
+        if rendered == self._rendered:
             return
-        self._rendered = tuple(cells)
+        self._rendered = rendered
         old_row = self.table.currentRow()
         with QSignalBlocker(self.table):
             self.table.setRowCount(len(cells))
@@ -215,6 +225,8 @@ class AnalysisPanel(QWidget):
                         tooltip = "\n".join(line if len(line) <= 110 else line[:110] + "…（全文は探索詳細）"
                                             for line in lines)
                         item.setToolTip(tooltip or value)
+                    elif column == 5:
+                        item.setToolTip(wdl_tips[row])
             if cells and (old_row < 0 or old_row >= len(cells)):
                 self.table.selectRow(0)
 
@@ -227,7 +239,7 @@ class AnalysisPanel(QWidget):
 
     def _update_selection(self) -> None:
         candidate = self._selected()
-        sample = candidate.display_sample if candidate is not None else None
+        sample = candidate.analysis_sample if candidate is not None else None
         self.detail_button.setEnabled(not self._ending and sample is not None)
         self.preview_button.setEnabled(not self._ending and not self._previewing and sample is not None and bool(sample.info.pv))
 
@@ -238,13 +250,17 @@ class AnalysisPanel(QWidget):
 
     def detail_text(self) -> str:
         candidate = self._selected()
-        if candidate is None or (sample := candidate.display_sample) is None:
+        if candidate is None or (sample := candidate.analysis_sample) is None:
             return ""
         depth = sample.info.progress
-        lines = [f"第{candidate.rank}候補　{score_text(sample.black_score)}",
-                 f"深さ {_number(depth.depth)}　選択深さ {_number(depth.seldepth)}", _statistics(depth),
-                 *_pv_lines(self._converted.get(candidate.rank)), "", "探索全体", _statistics(self._snapshot.progress),
-                 "", "元のUSI"]
+        wdl = sample.black_wdl if sample is candidate.latest_wdl else None
+        lines = [f"第{candidate.rank}候補　{score_text(sample.black_score)}", wdl_text(wdl)]
+        if wdl is not None:
+            context = self._snapshot.context
+            lines.extend((wdl_source_text(wdl, context.engine), f"読み筋の起点　{search_root_text(context)}"))
+        lines.extend((f"深さ {_number(depth.depth)}　選択深さ {_number(depth.seldepth)}", _statistics(depth),
+                      *_pv_lines(self._converted.get(candidate.rank)), "", "探索全体", _statistics(self._snapshot.progress),
+                      "", "元のUSI"))
         rows = (sample.info, candidate.latest_score.info if candidate.latest_score else None,
                 candidate.latest_pv.info if candidate.latest_pv else None, self._snapshot.latest_progress_info)
         lines.extend(dict.fromkeys("info " + row.raw_text for row in rows if row is not None))

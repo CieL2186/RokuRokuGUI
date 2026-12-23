@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import replace
 import json
 import os
@@ -8,14 +9,16 @@ import unittest
 from unittest.mock import patch
 
 from source.engine.analysis_files import AnalysisFiles, EvaluationFiles, analysis_digest
-from source.engine.search_info import CentipawnScore, MateScore
+from source.engine.search_info import CentipawnScore, MateScore, SearchEngine
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
-from source.engine.usi_parser import ScoreBound, SearchProgress, USIIdentity, USIParser
+from source.engine.usi_parser import ScoreBound, SearchProgress, USIIdentity, USIParser, WinDrawLoss
 from source.kifu.file_identity import inspect_target
 from source.kifu.ki2_reader import load_ki2
 from source.kifu.ki2_writer import Ki2OutputFormat, Ki2SavePlan, PlacementOutputFormat, save_ki2
 from source.kifu.placement_file import load_placement_file
-from source.kifu.record_analysis import PositionAnalysis, PositionAnalysisStatus, PositionCandidate, RecordAnalysis, RecordEngineProfile
+from source.kifu.record_analysis import (
+    PositionAnalysis, PositionAnalysisStatus, PositionCandidate, PositionWinRate, RecordAnalysis, RecordEngineProfile,
+)
 from source.kifu.record_analysis_file import RecordAnalysisArchive, RecordAnalysisFileError, load_record_analysis, save_record_analysis
 from source.kifu.replay import ReplayCancelled, prepare_replay
 from test_analysis_session import history_replay, old_replay
@@ -38,6 +41,28 @@ def settled(analysis, ply, score):
     status = PositionAnalysisStatus.NO_SCORE if score is None else PositionAnalysisStatus.COMPLETE
     return PositionAnalysis(status, score, 13, reply, (candidate,), progress=progress,
                             score_pv_first=move if score is not None else None)
+
+
+def write_archive(path, document):
+    document["sha256"] = analysis_digest(document["analysis"])
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def without_v2_fields(document):
+    document["version"] = 1
+    payload = document["analysis"]
+    del payload["engine"]["wdl_enabled"], payload["wdl_sources"]
+    for row in payload["positions"]:
+        row.pop("wdl_rank", None)
+        for candidate in row["candidates"]:
+            candidate.pop("wdl", None)
+    return document
+
+
+def with_wdl(candidate, engine, model_id, phase, win, draw, loss):
+    wdl = WinDrawLoss("v1", model_id, phase, win, draw, loss)
+    estimate = PositionWinRate(engine, wdl, candidate.pv.split()[0], candidate.progress.depth)
+    return replace(candidate, win_rate=estimate)
 
 
 class RecordAnalysisFileTest(unittest.TestCase):
@@ -91,17 +116,121 @@ class RecordAnalysisFileTest(unittest.TestCase):
             with self.subTest(replay=replay), self.assertRaisesRegex(RecordAnalysisFileError, "一致しません"):
                 load_record_analysis(self.path, replay)
 
+    def test_v1_wdl_missing_and_upgrade_keep_scores_pv_stats_and_progress(self):
+        model = RecordAnalysis(history_replay().prepared, between(11, 13))
+        model.store_result(11, settled(model, 11, CentipawnScore(300, ScoreBound.EXACT)))
+        model.store_result(12, settled(model, 12, MateScore("black", 3, ScoreBound.EXACT)))
+        profile = replace(engine_profile(), wdl_enabled=True)
+        save_record_analysis(self.path, RecordAnalysisArchive(model, profile), None)
+        v1 = without_v2_fields(json.loads(self.path.read_bytes()))
+        write_archive(self.path, v1)
+        loaded = load_record_analysis(self.path, model.prepared)
+        self.assertEqual(loaded.positions, model.saved_results())
+        self.assertIsNone(loaded.engine.wdl_enabled)
+        self.assertIsNone(loaded.analysis.result(11).win_rate)
+        self.assertIsNone(loaded.analysis.result(12).win_rate)
+        self.assertEqual(loaded.analysis.result(13).status, PositionAnalysisStatus.PENDING)
+        save_record_analysis(self.path, loaded, inspect_target(self.path))
+        v2 = json.loads(self.path.read_bytes())
+        self.assertEqual(v2["version"], 2)
+        self.assertEqual(v2["analysis"]["wdl_sources"], [])
+        self.assertEqual(load_record_analysis(self.path, model.prepared), loaded)
+
+    def wdl_archive(self):
+        model = RecordAnalysis(history_replay().prepared)
+        profile = replace(engine_profile(), wdl_enabled=True)
+        first = SearchEngine(1, profile.identity, profile.executable, "a" * 32)
+        second = SearchEngine(1, profile.identity, "renamed.exe", "b" * 32)
+        initial = settled(model, 11, CentipawnScore(12, ScoreBound.EXACT))
+        rank_one = with_wdl(initial.candidates[0], first, "calibration.1", "placement", 0, 150, 850)
+        rank_two = with_wdl(replace(initial.candidates[0], rank=2, score=None), first, "calibration.1",
+                            "placement", 0, 1000, 0)
+        model.store_result(11, replace(initial, candidates=(rank_one, rank_two)))
+        next_result = settled(model, 12, MateScore("black", 3, ScoreBound.EXACT))
+        mate = with_wdl(next_result.candidates[0], second, "decisive-v1", "match", 1000, 0, 0)
+        model.store_result(12, replace(next_result, candidates=(mate,)))
+        partial = settled(model, 13, None)
+        candidate = with_wdl(replace(partial.candidates[0], rank=2), second, "calibration.2", "match", 640, 0, 360)
+        model.store_result(13, replace(partial, candidates=(*partial.candidates, candidate)))
+        return RecordAnalysisArchive(model, profile)
+
+    def test_v2_wdl_round_trip_with_per_candidate_values_and_deduplicated_sources(self):
+        original = self.wdl_archive()
+        save_record_analysis(self.path, original, None)
+        raw = self.path.read_bytes()
+        document = json.loads(raw)
+        self.assertEqual(document["version"], 2)
+        payload = document["analysis"]
+        self.assertEqual([source["run_id"] for source in payload["wdl_sources"]], ["a" * 32, "b" * 32])
+        self.assertEqual([row.get("wdl_rank") for row in payload["positions"]], [1, 1, None])
+        self.assertEqual(payload["positions"][0]["candidates"][1]["wdl"]["draw"], 1000)
+        self.assertEqual(payload["positions"][0]["candidates"][0]["wdl"]["kind"], "unclassified")
+        self.assertEqual(payload["positions"][1]["candidates"][0]["wdl"]["kind"], "decisive")
+        loaded = load_record_analysis(self.path, original.analysis.prepared)
+        self.assertEqual(loaded.positions, original.positions)
+        self.assertEqual(loaded.engine, original.engine)
+        self.assertIsNone(loaded.analysis.result(13).win_rate)
+        self.assertEqual(loaded.analysis.result(13).candidates[1].win_rate.wdl.model_id, "calibration.2")
+        save_record_analysis(self.path, loaded, inspect_target(self.path))
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_v2_rejects_invalid_wdl_wire_versions_and_provenance(self):
+        archive = self.wdl_archive()
+        save_record_analysis(self.path, archive, None)
+        original = json.loads(self.path.read_bytes())
+        for key, invalid in (
+            ("win", True), ("loss", 1001), ("draw", 0), ("phase", "match"), ("kind", "decisive"),
+            ("version", "v9"), ("source", "f" * 32), ("model_id", "broken/model"), ("model_id", "a" * 65),
+        ):
+            with self.subTest(key=key, value=invalid):
+                document = deepcopy(original)
+                document["analysis"]["positions"][0]["candidates"][0]["wdl"][key] = invalid
+                write_archive(self.path, document)
+                message = "WDLの通信版" if key == "version" else "WDL|整数|文字列"
+                with self.assertRaisesRegex(RecordAnalysisFileError, message):
+                    load_record_analysis(self.path, archive.analysis.prepared)
+
+        changes = (
+            lambda payload: payload["positions"][0].pop("wdl_rank"),
+            lambda payload: payload["positions"][0].update(wdl_rank=2),
+            lambda payload: payload["positions"][0]["candidates"][0].update(pv=None),
+            lambda payload: payload["engine"].update(wdl_enabled=False),
+            lambda payload: payload["wdl_sources"].append(payload["wdl_sources"][0]),
+            lambda payload: payload["wdl_sources"][0]["identity"].update(name="違うAI"),
+        )
+        for change in changes:
+            document = deepcopy(original)
+            change(document["analysis"])
+            write_archive(self.path, document)
+            with self.assertRaises(RecordAnalysisFileError):
+                load_record_analysis(self.path, archive.analysis.prepared)
+
+    def test_wdl_save_failure_leaves_previous_valid_archive(self):
+        archive = self.wdl_archive()
+        save_record_analysis(self.path, archive, None)
+        original = self.path.read_bytes()
+        incompatible = RecordAnalysisArchive(archive.analysis, replace(archive.engine, wdl_enabled=False))
+        with self.assertRaisesRegex(RecordAnalysisFileError, "有効化状態"):
+            save_record_analysis(self.path, incompatible, inspect_target(self.path))
+        cancelled = Event()
+        with patch("source.kifu.record_analysis_file.os.fsync", side_effect=lambda _fd: cancelled.set()):
+            with self.assertRaises(ReplayCancelled):
+                save_record_analysis(self.path, archive, inspect_target(self.path), cancelled)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(load_record_analysis(self.path, archive.analysis.prepared).positions, archive.positions)
+        self.assertEqual(list(self.root.glob(".roku-analysis-*.tmp")), [])
+
     def test_corrupt_duplicate_unknown_and_oversize_are_rejected(self):
         model = RecordAnalysis(history_replay().prepared)
         model.store_result(0, settled(model, 0, CentipawnScore(10, ScoreBound.EXACT)))
         save_record_analysis(self.path, RecordAnalysisArchive(model, engine_profile()), None)
         original = self.path.read_bytes()
         document = json.loads(original)
-        document["version"] = 2
+        document["version"] = 3
         self.path.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaisesRegex(RecordAnalysisFileError, "バージョン"):
             load_record_analysis(self.path, model.prepared)
-        document["version"] = 1
+        document["version"] = json.loads(original)["version"]
         document["analysis"]["positions"][0]["score"]["value"] = 40
         self.path.write_text(json.dumps(document), encoding="utf-8")
         with self.assertRaisesRegex(RecordAnalysisFileError, "破損"):

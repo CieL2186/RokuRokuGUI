@@ -88,7 +88,16 @@ def detail_text(source: ReplaySource) -> str:
             f"持将棋の採点：先手 {_value(score.black_points, '点')} ／ 後手 {_value(score.white_points, '点')}",
             f"基準点：{_value(score.threshold, '点')} ／ 採点：{_value(score.valid)}",
         ))
-    for seat, player in (("先手", record.black), ("後手", record.white)):
+    metadata = record.metadata
+    phase_search = metadata.phase_search if metadata else None
+    if phase_search is not None and phase_search.preset_id is not None:
+        lines.extend(("", f"対局プリセット：{phase_search.preset_id}"))
+    if phase_search is not None and (opening := phase_search.prescribed_opening) is not None:
+        plan = " ".join(move.to_move().to_usi() for move in opening.moves)
+        committed = (f"確定{min(record.placement.plies, opening.plies)}/{opening.plies}手"
+                     if record.placement is not None else "確定状況未記録")
+        lines.append(f"指定配置（開始時の予定・{committed}）：{plan}")
+    for side, seat, player in (("black", "先手", record.black), ("white", "後手", record.white)):
         kind = _enum(player.kind, {"human": "人間", "ai": "AI"})
         lines.extend(("", f"{seat}：{_value(player.name)}", f"対局者の種類：{kind}"))
         engine = player.engine
@@ -98,7 +107,17 @@ def detail_text(source: ReplaySource) -> str:
             lines.extend((f"エンジン名：{_value(engine.name)}", f"作者：{_value(engine.author)}",
                           f"バージョン：{_value(engine.version)}"))
         search = player.search
-        if search is None:
+        phases = getattr(phase_search, side) if phase_search is not None else None
+        if phases is not None:
+            for label, settings in (("配置", phases.placement), ("通常対局", phases.match)):
+                value = SEARCH_MODE_LABELS[settings.mode]
+                if settings.mode is not SearchMode.CLOCK:
+                    unit = " ms" if settings.mode is SearchMode.MOVETIME else ""
+                    value += f" {_value(settings.value, unit)}"
+                lines.append(f"{label}の実効探索設定：{value}")
+                if settings.response_limit_ms is not None:
+                    lines.append(f"{label}の応答監視上限：{settings.response_limit_ms} ms")
+        elif search is None:
             lines.append(f"探索条件：{_UNRECORDED}")
         else:
             lines.append(f"探索方式：{SEARCH_MODE_LABELS[search.mode]}")
@@ -106,7 +125,6 @@ def detail_text(source: ReplaySource) -> str:
                 unit = " ms" if search.mode is SearchMode.MOVETIME else ""
                 lines.append(f"探索値：{_value(search.value, unit)}")
             lines.append(f"応答監視上限：{_value(search.response_limit_ms, ' ms')}")
-    metadata = record.metadata
     clock = metadata.clock_settings if metadata else None
     sample = metadata.clock_snapshot if metadata else None
     end = metadata.end_settings if metadata else None

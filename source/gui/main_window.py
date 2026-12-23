@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from pathlib import Path
 
@@ -54,7 +54,7 @@ from source.gui.record_analysis_panel import RecordAnalysisPanel
 from source.gui.record_analysis_settings import RecordAnalysisSettingsDialog
 from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
-from source.gui.evaluation_graph import EvaluationGraphData
+from source.gui.evaluation_graph import EvaluationGraphData, GraphData, WinRateGraphData
 from source.gui.search_info_panel import SearchInfoPanel
 from source.core.move import Move
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
@@ -162,7 +162,7 @@ class MainWindow(QMainWindow):
         self._analysis_variation = False
         self._analysis_live_last_move: Move | None = None
         self._search_graph_key: tuple | None = None
-        self._search_graph_data: EvaluationGraphData | None = None
+        self._search_graph_data: GraphData | None = None
         self._game_result_dialog: GameResultDialog | None = None
         self._game_result_key: tuple[int, int] | None = None
         self._queued_game_result_key: tuple[int, int] | None = None
@@ -581,14 +581,22 @@ class MainWindow(QMainWindow):
             engines[side] = (identity.name if identity else None) or Path(player.engine_path).name
         idle = {GameState.PREPARING: "エンジン準備中", GameState.ENDED: "終局"}.get(match.state, "手番待ち")
         self.search_panel.refresh(self.controller.search_info_snapshot(), engines, idle)
+        self.search_panel.set_experimental_status(*self.controller.experimental_wdl_status())
         if self.search_panel.wants_graph:
             boundary = match.battle_start.history_boundary if match.battle_start is not None else None
             plies = len(match.position.move_history)
-            key = (match.match_id, match.undo_generation, plies, boundary, tuple(engines))
+            perspective = self.search_panel.win_rate_perspective
+            key = (match.match_id, match.undo_generation, plies, boundary, tuple(engines), perspective is not None)
             if key != self._search_graph_key:
                 self._search_graph_key = key
-                self._search_graph_data = EvaluationGraphData(self.controller.evaluation_history(),
-                                                             plies, boundary, tuple(engines))
+                if perspective is not None:
+                    self._search_graph_data = WinRateGraphData(self.controller.win_rate_history(),
+                                                              plies, boundary, tuple(engines), perspective)
+                else:
+                    self._search_graph_data = EvaluationGraphData(self.controller.evaluation_history(),
+                                                                 plies, boundary, tuple(engines))
+            elif isinstance(self._search_graph_data, WinRateGraphData) and self._search_graph_data.perspective is not perspective:
+                self._search_graph_data = replace(self._search_graph_data, perspective=perspective)
             self.search_panel.refresh_graph(self._search_graph_data)
         else:
             self._release_search_graph()
@@ -1222,6 +1230,13 @@ class MainWindow(QMainWindow):
         batch = self.record_analysis_controller
         if not self._can_use_record_files() or not batch.can_resume:
             return
+        if batch.analysis is not None and batch.analysis.has_experimental_wdl():
+            with self.file_actions._using_dialog("analysis_experimental_resume"):
+                if not self.file_actions.dialogs.confirm(
+                    "試験値を含む解析の再開", "保存済みの試験値を保持し、残りの局面は通常の棋譜解析で続けます。",
+                    "通常解析で再開",
+                ):
+                    return
         if batch.needs_engine_choice:
             selected = self._choose_record_resume_engine()
             if selected is not None and self._can_use_record_files():
@@ -1655,6 +1670,7 @@ class MainWindow(QMainWindow):
             self.match_setting_dialog.load_autosave_settings(load_autosave_preferences(preferences))
             self.match_setting_dialog.load_ai_move_min_ms(load_ai_move_min_ms(preferences))
             self.match_setting_dialog.show_game_result_check.setChecked(load_show_game_result(preferences))
+            self.match_setting_dialog.reset_experimental_wdl()
             if self.match_setting_dialog.exec():
                 settings = self.match_setting_dialog.get_settings()
                 next_autosave = settings.get("autosave", AutosaveSettings())
@@ -1679,10 +1695,18 @@ class MainWindow(QMainWindow):
                     if self.match_setting_dialog.autosave_to_remember is not None:
                         store_autosave_preferences(preferences, self.match_setting_dialog.autosave_to_remember)
 
-                self.controller.new_game_from_settings(settings, on_accepted=accepted)
+                manifest = self.match_setting_dialog.experimental_manifest
+                if manifest is None:
+                    self.controller.new_game_from_settings(settings, on_accepted=accepted)
+                else:
+                    self.controller.new_game_from_settings(
+                        settings, on_accepted=accepted, experimental_manifest=manifest,
+                        experimental_consent=self.match_setting_dialog.experimental_wdl_check.isChecked(),
+                    )
         except ValueError as exc:
             self._show_replay_notice(f"対局設定を適用できませんでした。\n{exc}")
         finally:
+            self.match_setting_dialog.reset_experimental_wdl()
             self._match_dialog_active = False
             self._update_match_actions()
 

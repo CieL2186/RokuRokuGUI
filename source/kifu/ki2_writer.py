@@ -116,7 +116,11 @@ class Ki2SavePlan:
                 elif key == "result":
                     omissions.extend(f"result.{item}" for item in value)
                 elif key == "extras":
-                    omissions.append(PLACEMENT_OMISSION)
+                    phase_search = value.get("phase_search", {})
+                    if "placement_record" in value or "prescribed_opening" in phase_search:
+                        omissions.append(PLACEMENT_OMISSION)
+                    # Basic format omits phase-specific conditions under the existing search/placement scopes.
+                    omissions.extend(f"players.{side}.search" for side in ("black", "white") if side in phase_search)
                 elif key != "plies":
                     omissions.append(key)
         object.__setattr__(self, "_restricted", restricted)

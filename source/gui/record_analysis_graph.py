@@ -22,6 +22,10 @@ class PlotMark(Enum):
     PENDING = auto()
     FAILED = auto()
     EXCLUDED = auto()
+    WDL_MISSING = auto()
+    UNAVAILABLE = auto()
+    DECISIVE = auto()
+    EXPERIMENTAL = auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +34,7 @@ class PlotPoint:
     label: str
     value: int | None = None
     bounded: bool = False
+    source: tuple | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,9 +44,11 @@ class TimelineSeries:
     last_ply: int
     placement_boundary: int | None
     point_at: Callable[[int], PlotPoint]
+    win_rate: bool = False
 
 
-_SYMBOLS = {PlotMark.MISSING: "○", PlotMark.PENDING: "·", PlotMark.FAILED: "×", PlotMark.EXCLUDED: "□"}
+_SYMBOLS = {PlotMark.MISSING: "○", PlotMark.PENDING: "·", PlotMark.FAILED: "×", PlotMark.EXCLUDED: "□",
+            PlotMark.WDL_MISSING: "○", PlotMark.UNAVAILABLE: "／"}
 _MATES = (PlotMark.MATE_BLACK, PlotMark.MATE_WHITE, PlotMark.MATE_UNKNOWN)
 
 
@@ -89,7 +96,7 @@ class RecordAnalysisGraph(QWidget):
         painter.fillRect(self.rect(), base)
         painter.setPen(ink)
         if self.series is None:
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "開始すると評価値を表示します")
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "開始すると解析結果を表示します")
             return
         axis = self._axis()
         if axis.width() <= 0 or axis.height() <= 0:
@@ -99,9 +106,14 @@ class RecordAnalysisGraph(QWidget):
         height = painter.fontMetrics().height()
         painter.drawText(6, height, self.series.title)
         points = [self.series.point_at(ply) for ply in range(self.series.last_ply + 1)]
-        maximum = max((abs(point.value) for point in points if point.value is not None), default=0)
-        step = 10 ** max(2, len(str(maximum)) - 2)
-        limit = self.fixed_limit or max(step, ((maximum + step - 1) // step) * step)
+        if self.series.win_rate:
+            limit = 1000
+            ticks = ("100%", "50%", "0%")
+        else:
+            maximum = max((abs(point.value) for point in points if point.value is not None), default=0)
+            step = 10 ** max(2, len(str(maximum)) - 2)
+            limit = self.fixed_limit or max(step, ((maximum + step - 1) // step) * step)
+            ticks = tuple(f"{value:,}" if abs(value) < 100_000 else f"{value:.1e}" for value in (limit, 0, -limit))
         boundary = self.series.placement_boundary
         if boundary is not None:
             split = self._x(axis, boundary)
@@ -120,8 +132,7 @@ class RecordAnalysisGraph(QWidget):
         painter.drawRect(axis)
         painter.drawLine(QPointF(axis.left(), axis.center().y()), QPointF(axis.right(), axis.center().y()))
         align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        for value, y in ((limit, axis.top()), (0, axis.center().y()), (-limit, axis.bottom())):
-            label = f"{value:,}" if abs(value) < 100_000 else f"{value:.1e}"
+        for label, y in zip(ticks, (axis.top(), axis.center().y(), axis.bottom())):
             painter.setPen(ink)
             painter.drawText(QRectF(0, y - height / 2, axis.left() - 4, height), align, label.replace("-", "−"))
 
@@ -131,25 +142,27 @@ class RecordAnalysisGraph(QWidget):
             painter.drawLine(QPointF(x, axis.top()), QPointF(x, axis.bottom() + height))
 
         path = QPainterPath()
-        adjacent = False
+        previous = None
         markers = []
         for ply, point in enumerate(points):
             x = self._x(axis, ply)
             value = point.value
             if value is None:
-                adjacent = False
+                previous = None
                 self._draw_non_numeric(painter, point, x, axis, height, line, ink)
                 continue
-            clipped = max(-limit, min(limit, value))
-            location = QPointF(x, axis.center().y() - clipped / limit * axis.height() / 2)
-            if point.mark is PlotMark.VALUE:
-                if adjacent:
+            clipped = value if self.series.win_rate else max(-limit, min(limit, value))
+            y = (axis.bottom() - clipped / limit * axis.height() if self.series.win_rate
+                 else axis.center().y() - clipped / limit * axis.height() / 2)
+            location = QPointF(x, y)
+            if point.mark in (PlotMark.VALUE, PlotMark.EXPERIMENTAL):
+                if previous is not None and previous.source == point.source:
                     path.lineTo(location)
                 else:
                     path.moveTo(location)
-                adjacent = True
+                previous = point
             else:
-                adjacent = False
+                previous = None
             markers.append((location, point, value != clipped))
 
         painter.setPen(QPen(line, 1.6))
@@ -190,6 +203,10 @@ class RecordAnalysisGraph(QWidget):
             painter.setBrush(base)
             painter.drawPolygon(QPolygonF([QPointF(x, y + direction * 4), QPointF(x - 4, y - direction * 3),
                                            QPointF(x + 4, y - direction * 3)]))
+        elif point.mark in (PlotMark.DECISIVE, PlotMark.EXPERIMENTAL):
+            painter.setBrush(Qt.BrushStyle.NoBrush if point.mark is PlotMark.EXPERIMENTAL else line)
+            painter.drawPolygon(QPolygonF([QPointF(x, y - 4), QPointF(x + 4, y),
+                                           QPointF(x, y + 4), QPointF(x - 4, y)]))
         else:
             painter.setBrush(line)
             painter.drawEllipse(location, 2.1, 2.1)
@@ -206,7 +223,8 @@ class RecordAnalysisGraph(QWidget):
             else:
                 point = self.series.point_at(ply)
                 label = point.label
-                if self.fixed_limit is not None and point.value is not None and abs(point.value) > self.fixed_limit:
+                if (not self.series.win_rate and self.fixed_limit is not None
+                        and point.value is not None and abs(point.value) > self.fixed_limit):
                     label += "\n表示範囲外"
                 QToolTip.showText(event.globalPos(), escape(label).replace("\n", "<br>"), self)
             return True

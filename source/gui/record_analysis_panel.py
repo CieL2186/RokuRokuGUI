@@ -8,10 +8,11 @@ from source.controller.record_analysis_controller import RecordAnalysisControlle
 from source.engine.search_info import CentipawnScore, MateScore, SearchContext, SearchEngine
 from source.engine.search_limits import AnalysisSearchMode
 from source.engine.usi_parser import BestMoveKind, ScoreBound, USIIdentity
+from source.gui.evaluation_graph import graph_mode_control
 from source.gui.pv_conversion import PVConversion, PVRequest
 from source.gui.record_analysis_graph import PlotMark, PlotPoint, RecordAnalysisGraph, TimelineSeries
 from source.gui.record_analysis_settings import position_text
-from source.gui.search_info_text import score_text
+from source.gui.search_info_text import probability_text, score_text, wdl_source_text, wdl_text
 from source.kifu.analysis_session import replay_search_position
 from source.kifu.model import PLACEMENT_PLIES, PlacementOnlyRecord
 from source.kifu.record_analysis import PositionAnalysis, PositionAnalysisStatus, RecordAnalysis
@@ -43,6 +44,7 @@ _STATES = {
     RecordAnalysisState.CLOSING: "終了処理中",
 }
 _LEGEND = "△ 下限　▽ 上限　◆ 詰み　○ 未取得　· 未解析　× 失敗　□ 対象外　矢印 表示範囲外"
+_WDL_LEGEND = "◆ 探索判定　◇ 試験的推定　○ WDL未取得　· 未解析　× 失敗　□ 対象外　／ 探索不可"
 _LIMIT_TEXT = {
     AnalysisSearchMode.MOVETIME: "{:,} ms",
     AnalysisSearchMode.DEPTH: "深さ {:,}",
@@ -85,8 +87,29 @@ def _plot_point(analysis: RecordAnalysis, ply: int) -> PlotPoint:
     return PlotPoint(_NON_NUMERIC[result.status], label)
 
 
+def _win_rate_point(analysis: RecordAnalysis, ply: int) -> PlotPoint:
+    result = analysis.result(ply)
+    label = position_text(analysis.prepared, ply)
+    if (estimate := result.win_rate) is not None:
+        wdl = estimate.wdl
+        details = f"{label}\n{wdl_text(wdl)}\n{wdl_source_text(wdl, estimate.engine)}\nPV初手 {estimate.pv_first}"
+        mark = PlotMark.DECISIVE if wdl.is_decisive else PlotMark.VALUE
+        if wdl.experimental is not None:
+            mark = PlotMark.EXPERIMENTAL
+            details += f"\n{wdl.experimental.accuracy}"
+        return PlotPoint(mark, details, wdl.win,
+                         source=(estimate.engine, wdl.version, wdl.model_id, wdl.phase, wdl.experimental))
+    mark, status = {
+        PositionAnalysisStatus.OUT_OF_SCOPE: (PlotMark.EXCLUDED, "対象外"),
+        PositionAnalysisStatus.PENDING: (PlotMark.PENDING, "未解析"),
+        PositionAnalysisStatus.FAILED: (PlotMark.FAILED, "解析失敗"),
+        PositionAnalysisStatus.UNAVAILABLE: (PlotMark.UNAVAILABLE, "探索不可"),
+    }.get(result.status, (PlotMark.WDL_MISSING, "WDL未取得 —"))
+    return PlotPoint(mark, f"{label}　{status}" + (f"\n{result.reason}" if result.reason else ""))
+
+
 class RecordResultsModel(QAbstractTableModel):
-    HEADERS = ("局面", "次の実着手", "AI最善手", "先手基準の評価値", "深さ", "局面評価の変化", "最善手と比較")
+    HEADERS = ("局面", "次の実着手", "AI最善手", "先手基準の評価値", "深さ", "局面評価の変化", "最善手と比較", "先手勝率")
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -117,6 +140,8 @@ class RecordResultsModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             if column == 5:
                 return "次局面と現在局面の評価値の差"
+            if column == 7:
+                return _win_rate_point(analysis, ply).label.replace("<", "‹").replace(">", "›")
             return result.reason or self.data(index)
         if role != Qt.ItemDataRole.DisplayRole:
             return None
@@ -133,6 +158,13 @@ class RecordResultsModel(QAbstractTableModel):
         if column == 5:
             change = analysis.evaluation_change(ply)
             return "—" if change is None else score_text(CentipawnScore(change, ScoreBound.EXACT))
+        if column == 7:
+            estimate = result.win_rate
+            if estimate is None:
+                return "—"
+            if estimate.wdl.experimental is not None:
+                return "参考 " + probability_text(estimate.wdl.win)
+            return ("◆ " if estimate.wdl.is_decisive else "") + probability_text(estimate.wdl.win)
         match = analysis.matches_best_move(ply)
         return {None: "—", True: "一致", False: "不一致"}[match]
 
@@ -213,10 +245,13 @@ class RecordAnalysisPanel(QWidget):
         graph_layout.setContentsMargins(3, 2, 3, 2)
         graph_layout.setSpacing(2)
         graph_controls = QHBoxLayout()
-        legend = QLabel(_LEGEND)
-        legend.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        legend.setToolTip(_LEGEND)
-        graph_controls.addWidget(legend, 1)
+        self.graph_legend = QLabel(_LEGEND)
+        self.graph_legend.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.graph_legend.setToolTip(_LEGEND)
+        graph_controls.addWidget(self.graph_legend, 1)
+        self.graph_mode = graph_mode_control()
+        self.graph_mode.currentIndexChanged.connect(self._set_graph_mode)
+        graph_controls.addWidget(self.graph_mode)
         self.axis = self._axis_control()
         self.expand_button = QPushButton("グラフを拡大…")
         self.expand_button.clicked.connect(self.expand)
@@ -236,8 +271,9 @@ class RecordAnalysisPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
-        for column, width in enumerate((135, 105, 90, 132, 48, 102, 100)):
+        for column, width in enumerate((135, 105, 90, 132, 48, 102, 100, 84)):
             self.table.setColumnWidth(column, width)
+        self.table.horizontalHeader().moveSection(7, 4)
         self.table.selectionModel().currentRowChanged.connect(self._row_changed)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
@@ -268,6 +304,27 @@ class RecordAnalysisPanel(QWidget):
             self._expanded_graph.fixed_limit = self.graph.fixed_limit
             self._expanded_graph.update()
 
+    def _set_graph_mode(self, index: int) -> None:
+        with QSignalBlocker(self.graph_mode):
+            self.graph_mode.setCurrentIndex(index)
+        win_rate = self.graph_mode.currentData()
+        legend = _WDL_LEGEND if win_rate else _LEGEND
+        self.graph_legend.setText(legend)
+        self.graph_legend.setToolTip(legend)
+        self.axis.setVisible(not win_rate)
+        self.tabs.setTabText(0, "推定勝率グラフ" if win_rate else "評価値グラフ")
+        if self.graph.series is not None and self.graph.series.win_rate != win_rate:
+            self.graph.series = self._series(self.table_model.analysis, win_rate=win_rate)
+        self.graph.setAccessibleName("棋譜解析の推定勝率グラフ" if win_rate else "棋譜解析の評価値グラフ")
+        if self._expanded_graph is not None:
+            with QSignalBlocker(self._expanded_mode):
+                self._expanded_mode.setCurrentIndex(index)
+            self._expanded_legend.setText(legend)
+            self._expanded_axis.setVisible(not win_rate)
+            self._expanded.setWindowTitle(self.graph.accessibleName())
+            self._expanded_graph.setAccessibleName(self.graph.accessibleName())
+        self._update_graphs()
+
     def expand(self) -> None:
         if self._expanded is not None:
             self._expanded.raise_()
@@ -278,7 +335,12 @@ class RecordAnalysisPanel(QWidget):
         dialog.resize(840, 450)
         layout = QVBoxLayout(dialog)
         header = QHBoxLayout()
-        header.addWidget(QLabel(_LEGEND), 1)
+        self._expanded_legend = QLabel()
+        self._expanded_legend.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(self._expanded_legend, 1)
+        self._expanded_mode = graph_mode_control()
+        self._expanded_mode.currentIndexChanged.connect(self._set_graph_mode)
+        header.addWidget(self._expanded_mode)
         self._expanded_axis = self._axis_control()
         header.addWidget(self._expanded_axis)
         close = QPushButton("閉じる")
@@ -290,7 +352,7 @@ class RecordAnalysisPanel(QWidget):
         layout.addWidget(self._expanded_graph, 1)
         dialog.finished.connect(self._expanded_closed)
         self._set_axis(self.axis.currentIndex())
-        self._update_graphs()
+        self._set_graph_mode(self.graph_mode.currentIndex())
         dialog.show()
         self._expanded_graph.setFocus()
 
@@ -326,7 +388,7 @@ class RecordAnalysisPanel(QWidget):
         if analysis is not self.table_model.analysis:
             self.table_model.set_analysis(analysis)
             self._select_row()
-            self.graph.series = self._series(analysis)
+            self.graph.series = self._series(analysis, win_rate=self.graph_mode.currentData())
         else:
             self.table_model.update_result(self._processing)
         self._processing = controller.current_ply
@@ -371,7 +433,7 @@ class RecordAnalysisPanel(QWidget):
         self.close_button.setEnabled(not busy)
 
     @staticmethod
-    def _series(analysis: RecordAnalysis | None) -> TimelineSeries | None:
+    def _series(analysis: RecordAnalysis | None, *, win_rate: bool = False) -> TimelineSeries | None:
         if analysis is None:
             return None
         replay = analysis.prepared
@@ -379,8 +441,9 @@ class RecordAnalysisPanel(QWidget):
         label = "対局手数（配置順未記録）" if replay.placement_plies is None else "確定手数"
         if isinstance(replay.record, PlacementOnlyRecord):
             label = "配置手数"
-        return TimelineSeries("棋譜解析　先手基準 cp", label, replay.total_plies, boundary,
-                              lambda ply: _plot_point(analysis, ply))
+        metric = _win_rate_point if win_rate else _plot_point
+        title = "棋譜解析　先手勝率" if win_rate else "棋譜解析　先手基準 cp"
+        return TimelineSeries(title, label, replay.total_plies, boundary, lambda ply: metric(analysis, ply), win_rate)
 
     def _update_graphs(self) -> None:
         self.graph.selected = self._selected
@@ -412,6 +475,14 @@ class RecordAnalysisPanel(QWidget):
         else:
             self._pv_timer.stop()
         lines = [position_text(analysis.prepared, ply), f"先手基準　{_evaluation_text(result)}"]
+        if (estimate := result.win_rate) is not None:
+            depth = estimate.depth if estimate.depth is not None else "—"
+            lines.extend((wdl_text(estimate.wdl), wdl_source_text(estimate.wdl, estimate.engine),
+                          f"勝率を報告したPVの初手　{estimate.pv_first}｜深さ {depth}"))
+            if estimate.wdl.experimental is not None:
+                lines.append(estimate.wdl.experimental.accuracy)
+        else:
+            lines.append(wdl_text(None))
         if result.reason:
             lines.append(result.reason)
         if result.progress is not None:
@@ -427,6 +498,11 @@ class RecordAnalysisPanel(QWidget):
         for candidate in result.candidates:
             depth = "—" if candidate.progress.depth is None else str(candidate.progress.depth)
             lines.append(f"\n第{candidate.rank}候補　{score_text(candidate.score, short=True)}　深さ {depth}")
+            if candidate.rank != 1:
+                estimate = candidate.win_rate
+                lines.append(wdl_text(estimate.wdl if estimate is not None else None))
+                if estimate is not None:
+                    lines.append(wdl_source_text(estimate.wdl, estimate.engine))
             text = self._pv_text(converted.get(candidate.rank))
             if text:
                 lines.append(text)

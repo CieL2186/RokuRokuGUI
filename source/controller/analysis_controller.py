@@ -8,6 +8,7 @@ from enum import Enum, auto
 from itertools import count
 from pathlib import Path
 from threading import Event
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
@@ -72,11 +73,13 @@ class AnalysisController(QObject):
         self._timeouts = timeouts
         self._identify_files = identify_files
         self._required_files: AnalysisFiles | None = None
+        self._enable_wdl = True
         self._state = AnalysisState.IDLE
         self._sessions = count(1)
         self._searches = count(1)
         self._session_id: int | None = None
         self._engine_generation = 0
+        self._engine_run_id: str | None = None
         self._position_revision = 0
         self._engine: AnalysisEngine | None = None
         self._settings = AnalysisSearchSettings()
@@ -148,6 +151,7 @@ class AnalysisController(QObject):
     def open(
         self, engine: AnalysisEngine, target: AnalysisTarget | None = None, *,
         settings: AnalysisSearchSettings = AnalysisSearchSettings(), required_files: AnalysisFiles | None = None,
+        enable_wdl: bool = True,
     ) -> bool:
         if self.is_open or self.busy or (self._can_open is not None and not self._can_open()):
             return False
@@ -155,6 +159,7 @@ class AnalysisController(QObject):
         self._position_revision = 1
         self._engine = engine
         self._required_files = required_files
+        self._enable_wdl = enable_wdl
         self._settings = settings
         self._target = target
         return self.start()
@@ -233,12 +238,14 @@ class AnalysisController(QObject):
     def _start_engine(self) -> None:
         assert self._engine is not None
         self._engine_generation += 1
+        self._engine_run_id = uuid4().hex
         self._closing = Event()
         self._thread = QThread(self)
         self._worker = AIWorker(
             "analysis", self._engine.path, arguments=self._engine.arguments,
             timeouts=self._timeouts, closing_requested=self._closing, analysis_multipv=self._settings.multipv,
             identify_files=self._identify_files, required_files=self._required_files,
+            enable_wdl=self._enable_wdl,
         )
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.start)
@@ -285,7 +292,7 @@ class AnalysisController(QObject):
         request = AnalysisSearchRequest(
             self._session_id, self._engine_generation, self._position_revision, next(self._searches),
         )
-        engine = SearchEngine(request.engine_generation, self._identity, Path(self._engine.path).name)
+        engine = SearchEngine(request.engine_generation, self._identity, Path(self._engine.path).name, self._engine_run_id)
         context = SearchContext(request.search_id, engine, self._target.position, self._target.confirmed_plies,
                                 phase_ply=self._target.phase_ply, analysis_position_id=self._target.position_id)
         self._active = _ActiveSearch(request, SearchMailbox(context), Event())

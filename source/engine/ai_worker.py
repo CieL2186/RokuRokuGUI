@@ -11,12 +11,13 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from source.core.move import Move
 from source.debug_log import DebugLogInbox, LogContext, LogDirection, LogKind
 from source.engine.analysis_files import AnalysisFiles, analysis_digest, file_sha256, identify_analysis_files
+from source.engine.experimental_wdl import ExperimentalWDLCheck
 from source.engine.search_info import CompleteInfoBuffer, SearchInfoAccumulator, SearchMailbox, SearchUpdate
 from source.engine.search_limits import FALLBACK_GO_COMMAND, MIN_SEARCH_RESPONSE_TIMEOUT_MS
 from source.engine.search_request import AnalysisSearchRequest, SearchRequest, SearchStop
 from source.engine.usi_parser import (
     BestMoveKind, BestMoveResponse, MultiPVOption, ResponseKind, USIIdentity, USIParser, USIResponse, USISearchInfo,
-    move_from_usi,
+    EXPERIMENTAL_NODES, EXPERIMENTAL_WDL_OPTION, WDL_OPTION_NAME, move_from_usi,
 )
 from source.engine.usi_process import USIProcess
 
@@ -37,6 +38,7 @@ class EngineState(Enum):
     CREATED = auto()
     STARTING = auto()
     WAIT_USI_OK = auto()
+    WAIT_EXPERIMENTAL = auto()
     WAIT_READY_OK = auto()
     READY = auto()
     SEARCHING = auto()
@@ -75,6 +77,7 @@ class AnalysisCapabilities:
     multipv_option: MultiPVOption | None
     candidate_count: int
     files: AnalysisFiles | None = None
+    wdl_enabled: bool = False
 
 
 def _request_identifiers(request: SearchRequest | AnalysisSearchRequest) -> str:
@@ -88,6 +91,7 @@ class AIWorker(QObject):
     identity_ready = Signal(object)
     analysis_ready = Signal(int, object, object)
     analysis_finished = Signal(object)
+    experimental_checked = Signal(str, str)
     move_ready = Signal(object, object)
     resigned = Signal(object)
     search_stopped = Signal(object)
@@ -109,6 +113,8 @@ class AIWorker(QObject):
         analysis_multipv: int | None = None,
         identify_files: bool = False,
         required_files: AnalysisFiles | None = None,
+        enable_wdl: bool = True,
+        experimental_check: ExperimentalWDLCheck | None = None,
     ) -> None:
         super().__init__()
         self.side = side
@@ -135,11 +141,23 @@ class AIWorker(QObject):
         self._analysis_multipv = analysis_multipv
         self._multipv_seen = False
         self._multipv_option: MultiPVOption | None = None
+        self._wdl_option_seen = False
+        self._wdl_option = False
+        self._enable_wdl = enable_wdl
+        self._experimental_check = experimental_check
+        self._experimental_seen = False
+        self._experimental_option = False
+        self._experimental_enabled = False
+        self._last_reference_info: str | None = None
+        self._verified_files: AnalysisFiles | None = None
+        if experimental_check is not None:
+            self.experimental_checked.connect(experimental_check.report)
+            experimental_check.resolved.connect(self._experimental_resolved)
         self._analysis_capabilities = AnalysisCapabilities(None, 1)
-        self._identify_files = identify_files
+        self._identify_files = identify_files or experimental_check is not None
         self._required_files = required_files
         self._binary_hash: str | None = None
-        self._declared_options: list[str] | None = [] if identify_files else None
+        self._declared_options: list[str] | None = [] if self._identify_files else None
         self._analysis_moves: frozenset[Move] | None = None
         self._debug_inbox: DebugLogInbox | None = None
         self._debug_context: LogContext | None = None
@@ -218,6 +236,14 @@ class AIWorker(QObject):
             self._last_completed_request = search.request
             return
 
+        check = self._experimental_check
+        if (self._experimental_enabled and check is not None and check.manifest.reference is not None
+                and search.info_mailbox is not None
+                and (check.revoked.is_set() or search.info_mailbox.context.undo_generation != check.undo_generation)):
+            self._experimental_enabled = False
+            if not self._send(f"setoption name {EXPERIMENTAL_WDL_OPTION} value false"):
+                return
+
         self._active_search = search
         self._legacy_info_sent = False
         self._resignation_reported = False
@@ -237,7 +263,14 @@ class AIWorker(QObject):
             self._complete_search(search.request)
             return
         if search.info_mailbox is not None:
-            self._search_info = SearchInfoAccumulator(search.info_mailbox.context)
+            context = search.info_mailbox.context
+            trial = (check.manifest.source if self._experimental_enabled and check is not None
+                     and search.go_command == f"go nodes {EXPERIMENTAL_NODES}"
+                     and context.undo_generation == check.undo_generation else None)
+            self._search_info = SearchInfoAccumulator(
+                context, wdl_enabled=self._analysis_capabilities.wdl_enabled, experimental=trial,
+                strict_reference=trial is not None and check.manifest.reference is not None,
+            )
             if self._analysis_multipv is not None:
                 position = search.info_mailbox.context.position.to_position()
                 self._analysis_moves = frozenset(position.iter_legal_moves())
@@ -392,19 +425,30 @@ class AIWorker(QObject):
                                    observed_ns=observed, utc_ns=utc, capture=capture)
 
     def _handle_response(self, response: USIResponse) -> None:
+        if (self.state == EngineState.SEARCHING and self._experimental_enabled
+                and self._experimental_check.manifest.reference is not None
+                and response.kind != ResponseKind.BEST_MOVE):
+            self._last_reference_info = response.text if response.kind == ResponseKind.INFO else None
         if self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.ID:
             entry = USIParser.parse_identity(response.text)
             if entry is not None:
                 field, value = entry
                 self._identity = replace(self._identity, **{field: value})
-        elif (self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.OPTION
-              and self._analysis_multipv is not None):
+        elif self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.OPTION:
             if self._declared_options is not None:
                 if len(self._declared_options) >= 256 or len(response.text) > 4096:
                     self._declared_options = None
                 else:
                     self._declared_options.append(response.text)
-            if response.text.casefold().split(maxsplit=2)[:2] == ["name", "multipv"]:
+            name = response.text.casefold().split(maxsplit=2)[:2]
+            if name == ["name", WDL_OPTION_NAME.casefold()]:
+                self._wdl_option = not self._wdl_option_seen and USIParser.parse_wdl_option(response.text)
+                self._wdl_option_seen = True
+            elif name == ["name", EXPERIMENTAL_WDL_OPTION.casefold()]:
+                self._experimental_option = (not self._experimental_seen
+                                             and USIParser.parse_wdl_option(response.text, EXPERIMENTAL_WDL_OPTION))
+                self._experimental_seen = True
+            elif (self._analysis_multipv is not None or self._experimental_check is not None) and name == ["name", "multipv"]:
                 self._multipv_option = None if self._multipv_seen else USIParser.parse_multipv_option(response.text)
                 self._multipv_seen = True
         elif self.state == EngineState.WAIT_USI_OK and response.kind == ResponseKind.USI_OK:
@@ -418,15 +462,12 @@ class AIWorker(QObject):
                 if self._required_files is not None and files != self._required_files:
                     self._fail("評価ファイルまたはUSI設定を保存時と同一と確認できません。")
                     return
-            count = 1
-            option = self._multipv_option
-            self._transition(EngineState.WAIT_READY_OK, self.timeouts.initialization_ms)
-            if self._analysis_multipv is not None and option is not None:
-                count = option.select(self._analysis_multipv)
-                if not self._send(f"setoption name {option.name} value {count}"):
-                    return
-            self._analysis_capabilities = AnalysisCapabilities(option, count, files)
-            self._send("isready")
+            self._verified_files = files
+            if self._experimental_check is not None:
+                self._transition(EngineState.WAIT_EXPERIMENTAL, self.timeouts.initialization_ms)
+                self.experimental_checked.emit(self.side, self._experimental_problem(files))
+            else:
+                self._send_initial_options()
         elif self.state == EngineState.WAIT_READY_OK and response.kind == ResponseKind.READY_OK:
             if self._identify_files:
                 engine = Path(self.engine_path).absolute()
@@ -455,11 +496,53 @@ class AIWorker(QObject):
             elif self._search_info is not None and not self._active_search.cancelled and not (
                 self._closing_requested is not None and self._closing_requested.is_set()
             ):
-                if self._info_buffer.offer(response.text):
+                accepts_first_move = self._accept_analysis_first_move if self._analysis_moves is not None else None
+                if self._info_buffer.offer(response.text, accepts_first_move=accepts_first_move):
                     if not self._info_timer.isActive():
                         self._info_timer.start()
                 else:
                     self._flush_search_info(extra=response.text)
+
+    def _experimental_problem(self, files: AnalysisFiles | None) -> str:
+        if not self._wdl_option or not self._experimental_option:
+            return "必要なWDLオプション2つを確認できません。"
+        if self._multipv_option is None or self._multipv_option.select(1) != 1:
+            return "MultiPV 1を設定できません。"
+        placement_options = [" ".join(text.split()) for text in self._declared_options or ()
+                             if text.casefold().split(maxsplit=2)[:2] == ["name", "placementmoveorder"]]
+        if placement_options != ["name PlacementMoveOrder type check default true"]:
+            return "PlacementMoveOrderが有効と確認できません。"
+        assert self._experimental_check is not None
+        manifest = self._experimental_check.manifest
+        reason = manifest.engine_problem(self._identity, files)
+        if reason or manifest.reference is None:
+            return reason
+        return manifest.reference.package_problem(Path(self.engine_path).absolute(),
+                                                  tuple(self._declared_options or ()), self._closing_requested)
+
+    @Slot(bool)
+    def _experimental_resolved(self, approved: bool) -> None:
+        if (self.state is EngineState.WAIT_EXPERIMENTAL
+                and (self._closing_requested is None or not self._closing_requested.is_set())):
+            self._experimental_enabled = approved and self._experimental_check.allow_output
+            self._send_initial_options()
+
+    def _send_initial_options(self) -> None:
+        count = 1
+        option = self._multipv_option
+        self._transition(EngineState.WAIT_READY_OK, self.timeouts.initialization_ms)
+        requested = 1 if self._experimental_enabled else self._analysis_multipv
+        if requested is not None and option is not None:
+            count = option.select(requested)
+            if not self._send(f"setoption name {option.name} value {count}"):
+                return
+        wdl_enabled = self._enable_wdl and self._wdl_option
+        if wdl_enabled and not self._send(f"setoption name {WDL_OPTION_NAME} value true"):
+            return
+        if self._experimental_enabled and not self._send(f"setoption name {EXPERIMENTAL_WDL_OPTION} value true"):
+            return
+        self._analysis_capabilities = AnalysisCapabilities(option, count, self._verified_files, wdl_enabled=wdl_enabled)
+        self._send("isready")
 
     def _flush_search_info(self, *, extra: str | None = None, reply: BestMoveResponse | None = None) -> None:
         if self._info_timer is not None and self._info_timer.isActive():
@@ -476,13 +559,14 @@ class AIWorker(QObject):
             if info is not None and self._accept_analysis_info(info) and accumulator.update(info):
                 updated = True
         if updated or reply is not None:
-            search.info_mailbox.publish(SearchUpdate(accumulator.snapshot(), reply))
+            search.info_mailbox.publish(SearchUpdate(accumulator.snapshot(reply, self._last_reference_info), reply))
 
     def _release_search_info(self) -> None:
         if self._info_timer is not None:
             self._info_timer.stop()
         self._info_buffer.take()
         self._search_info = None
+        self._last_reference_info = None
         self._analysis_moves = None
 
     def _accept_analysis_info(self, info: USISearchInfo) -> bool:
@@ -490,10 +574,14 @@ class AIWorker(QObject):
             return True
         if info.rank > self._analysis_capabilities.candidate_count:
             return False
-        if not info.pv or info.pv[0] in ("resign", "win"):
+        return not info.pv or self._accept_analysis_first_move(info.pv[0])
+
+    def _accept_analysis_first_move(self, token: str) -> bool:
+        if token in ("resign", "win"):
             return True
+        assert self._analysis_moves is not None
         try:
-            return move_from_usi(info.pv[0]) in self._analysis_moves
+            return move_from_usi(token) in self._analysis_moves
         except ValueError:
             return False
 
@@ -571,6 +659,8 @@ class AIWorker(QObject):
 
     @Slot(str, int)
     def _on_oversized_line(self, channel: str, limit: int) -> None:
+        if channel == "stdout":
+            self._last_reference_info = None
         if self._legacy_debug or self._records_debug:
             message = f"USI {channel}: 上限 {limit} バイトを超えた行を除外しました。"
             if self._legacy_debug:
@@ -596,7 +686,8 @@ class AIWorker(QObject):
                 self._log("quit timeout. kill process.")
                 self._kill_process()
             return
-        if self.state in (EngineState.STARTING, EngineState.WAIT_USI_OK, EngineState.WAIT_READY_OK):
+        if self.state in (EngineState.STARTING, EngineState.WAIT_USI_OK, EngineState.WAIT_EXPERIMENTAL,
+                          EngineState.WAIT_READY_OK):
             self._report_failure(f"USI 応答期限切れ: {self.state.name}")
             self._quit()
 

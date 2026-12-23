@@ -6,9 +6,9 @@ from enum import Enum
 
 from source.core.move import Move
 from source.engine.analysis_files import AnalysisFiles
-from source.engine.search_info import CentipawnScore, MateScore, SearchUpdate
+from source.engine.search_info import CentipawnScore, MateScore, SearchEngine, SearchUpdate
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
-from source.engine.usi_parser import BestMoveKind, BestMoveResponse, ScoreBound, SearchProgress, USIIdentity
+from source.engine.usi_parser import BestMoveKind, BestMoveResponse, ScoreBound, SearchProgress, USIIdentity, WinDrawLoss
 from source.kifu.model import PlacementOnlyRecord
 from source.kifu.replay import PreparedReplay, ReplaySession
 
@@ -58,12 +58,21 @@ class PositionAnalysisStatus(Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class PositionWinRate:
+    engine: SearchEngine
+    wdl: WinDrawLoss
+    pv_first: str
+    depth: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class PositionCandidate:
     rank: int
     score: CentipawnScore | MateScore | None
     progress: SearchProgress
     pv: str | None
     pv_truncated: bool
+    win_rate: PositionWinRate | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +85,9 @@ class PositionAnalysis:
     reason: str | None = None
     progress: SearchProgress | None = None
     score_pv_first: str | None = None
+    @property
+    def win_rate(self) -> PositionWinRate | None:
+        return self.candidates[0].win_rate if self.candidates and self.candidates[0].rank == 1 else None
 
     @classmethod
     def from_update(cls, update: SearchUpdate) -> "PositionAnalysis":
@@ -86,10 +98,15 @@ class PositionAnalysis:
         for row in update.snapshot.candidates:
             if row.rank == 1:
                 primary = row.latest_score
-            if (sample := row.display_sample) is not None:
+            if (sample := row.analysis_sample) is not None:
                 info = sample.info
                 pv = " ".join(info.pv) if info.pv else None
-                candidates.append(PositionCandidate(row.rank, sample.black_score, info.progress, pv, info.pv_truncated))
+                win_rate = None
+                if sample is row.latest_wdl and sample.black_wdl is not None and info.pv:
+                    win_rate = PositionWinRate(update.snapshot.context.engine, sample.black_wdl,
+                                              info.pv[0], info.progress.depth)
+                candidates.append(PositionCandidate(row.rank, sample.black_score, info.progress, pv,
+                                                    info.pv_truncated, win_rate))
 
         score = primary.black_score if primary is not None else None
         depth = primary.info.progress.depth if score is not None else update.snapshot.progress.depth
@@ -109,6 +126,7 @@ class RecordEngineProfile:
     identity: USIIdentity | None
     candidates: int | None
     files: AnalysisFiles | None
+    wdl_enabled: bool | None = None
 
     @property
     def verifiable(self) -> bool:
@@ -133,6 +151,10 @@ class RecordAnalysis:
     @property
     def processed_count(self) -> int:
         return len(self._results)
+
+    def has_experimental_wdl(self) -> bool:
+        return any(candidate.win_rate is not None and candidate.win_rate.wdl.experimental is not None
+                   for result in self._results.values() for candidate in result.candidates)
 
     def count(self, status: PositionAnalysisStatus) -> int:
         return self._counts[status]

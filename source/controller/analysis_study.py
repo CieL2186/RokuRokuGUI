@@ -69,7 +69,7 @@ class AnalysisStudy:
                 return False
             snapshot = displayed
         candidate = next((item for item in snapshot.candidates if item.rank == rank), None)
-        sample = candidate.display_sample if candidate is not None else None
+        sample = candidate.analysis_sample if candidate is not None else None
         if sample is None or not sample.info.pv:
             return False
         info = sample.info

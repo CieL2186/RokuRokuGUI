@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, fields, replace
 import re
 from threading import Lock
@@ -10,8 +11,9 @@ from source.core.move import Move
 from source.core.position import Position
 from source.engine.search_request import AnalysisPositionId
 from source.engine.usi_parser import (
+    EXPERIMENTAL_MODEL_ID, EXPERIMENTAL_NODES, EXPERIMENTAL_PLACEMENT_MOVES, ExperimentalWDLSource,
     MAX_SEARCH_CANDIDATES, MAX_SEARCH_INFO_BYTES, BestMoveResponse, RawSearchScore, ScoreBound, ScoreKind, SearchProgress,
-    USIIdentity, USISearchInfo,
+    USIIdentity, USISearchInfo, WDL_MODEL_ID_PATTERN, WinDrawLoss,
 )
 
 
@@ -50,6 +52,7 @@ class SearchEngine:
     generation: int
     identity: USIIdentity
     executable_name: str | None = None
+    run_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +122,7 @@ class SearchSample:
     sequence: int
     info: USISearchInfo
     black_score: CentipawnScore | MateScore | None
+    black_wdl: WinDrawLoss | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,11 +131,18 @@ class RankedSearchResult:
     latest_score: SearchSample | None = None
     latest_pv: SearchSample | None = None
     latest_pair: SearchSample | None = None
+    # WDL belongs to the current candidate row only, even if an older pair is still displayed.
+    latest_wdl: SearchSample | None = None
 
     @property
     def display_sample(self) -> SearchSample | None:
         """Prefer a paired row. A partial row supplies only the fields it contains."""
         return self.latest_pair or self.latest_pv or self.latest_score
+
+    @property
+    def analysis_sample(self) -> SearchSample | None:
+        """Use the same received row for the candidate table and its PV preview."""
+        return self.latest_wdl or self.display_sample
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,27 +192,28 @@ class SearchMailbox:
 
 _SMALL_UINT = r"[0-9]{1,18}"
 _PV_TOKEN = r"(?:[A-Z]\*[1-6][a-f]|[1-6][a-f][1-6][a-f]\+?|resign)"
+_COMPLETE_WDL = rf"(?: rrwdl v1 {WDL_MODEL_ID_PATTERN} (?:placement|match)(?: {_SMALL_UINT}){{3}})?"
 _COMPLETE_INFO = re.compile(
     rf"depth {_SMALL_UINT}(?P<seldepth> seldepth {_SMALL_UINT})?"
     rf" score (?:cp [+-]?{_SMALL_UINT}|mate (?:[+-]?{_SMALL_UINT}|[+-]))"
     r"(?: lowerbound| upperbound)?(?: multipv (?P<rank>[1-9][0-9]?))?"
     rf" nodes {_SMALL_UINT}(?P<nps> nps {_SMALL_UINT})?(?P<hashfull> hashfull {_SMALL_UINT})?"
-    rf"(?P<time> time {_SMALL_UINT})? pv {_PV_TOKEN}(?: {_PV_TOKEN})*"
+    rf"(?P<time> time {_SMALL_UINT})?{_COMPLETE_WDL} pv (?P<first_move>{_PV_TOKEN})(?: {_PV_TOKEN})*"
 )
 
 
 class CompleteInfoBuffer:
     """Coalesce only complete rows with identical sets of progress fields.
 
-    Every such row replaces score and PV together and updates the same fields.
+    Every such row replaces score, PV and WDL together and updates the same progress fields.
     Unrecognized, partial and different-shape rows require an ordered drain.
     """
 
     def __init__(self) -> None:
-        self._batch: dict[int, str] = {}
+        self._batch: dict[int, tuple[str, str]] = {}
         self._shape: tuple[bool, ...] = ()
 
-    def offer(self, text: str) -> bool:
+    def offer(self, text: str, *, accepts_first_move: Callable[[str], bool] | None = None) -> bool:
         if len(text) > MAX_SEARCH_INFO_BYTES:
             return False
         match = _COMPLETE_INFO.fullmatch(text)
@@ -213,13 +225,19 @@ class CompleteInfoBuffer:
         shape = tuple(match[name] is not None for name in ("seldepth", "nps", "hashfull", "time"))
         if self._batch and self._shape != shape:
             return False
+        first_move = match["first_move"]
+        previous = self._batch.get(rank)
+        # In analysis, a rejected PV cannot replace the last valid candidate in the batch.
+        if (accepts_first_move is not None and previous is not None and previous[1] != first_move
+                and not accepts_first_move(first_move)):
+            return False
         self._shape = shape
         self._batch.pop(rank, None)
-        self._batch[rank] = text
+        self._batch[rank] = text, first_move
         return True
 
     def take(self) -> tuple[str, ...]:
-        batch = tuple(self._batch.values())
+        batch = tuple(text for text, _ in self._batch.values())
         self._batch.clear()
         return batch
 
@@ -227,6 +245,7 @@ class CompleteInfoBuffer:
 _PROGRESS_FIELDS = tuple(
     field.name for field in fields(SearchProgress) if field.name not in ("depth", "seldepth")
 )
+_ROOT_PHASES = {"配置": "placement", "対局": "match"}
 
 
 class SearchInfoAccumulator:
@@ -236,8 +255,13 @@ class SearchInfoAccumulator:
     single received line. The caller owns this accumulator on one thread.
     """
 
-    def __init__(self, context: SearchContext) -> None:
+    def __init__(self, context: SearchContext, *, wdl_enabled: bool = False,
+                 experimental: ExperimentalWDLSource | None = None, strict_reference: bool = False) -> None:
         self._context = context
+        self._wdl_enabled = wdl_enabled
+        self._experimental = experimental
+        self._strict_reference = strict_reference
+        self._pending_trial: tuple[SearchSample, WinDrawLoss] | None = None
         self._progress = SearchProgress()
         self._latest_progress_info: USISearchInfo | None = None
         self._candidates: dict[int, RankedSearchResult] = {}
@@ -246,6 +270,24 @@ class SearchInfoAccumulator:
     def update(self, info: USISearchInfo) -> bool:
         if not 1 <= info.rank <= MAX_SEARCH_CANDIDATES:
             return False
+        root = self._context.position
+        wdl = info.wdl
+        if wdl is not None and (not self._wdl_enabled or wdl.phase != _ROOT_PHASES.get(root.phase)):
+            info = replace(info, wdl=None)
+            wdl = None
+        trial = None
+        if wdl is not None and wdl.model_id.startswith("exp-"):
+            if (self._experimental is not None and wdl.model_id == EXPERIMENTAL_MODEL_ID
+                    and self._context.phase_ply in EXPERIMENTAL_PLACEMENT_MOVES and root.phase == "配置"
+                    and info.rank == 1 and info.pv and (info.progress.nodes or 0) >= EXPERIMENTAL_NODES
+                    and (info.score is None or info.score.bound is ScoreBound.EXACT)
+                    and (not self._strict_reference
+                         or (info.score is not None and info.score.kind is ScoreKind.CP
+                             and -1500 <= int(info.score.token) <= 1500
+                             and not info.pv_truncated and "*" in info.pv[0]))):
+                trial = replace(wdl, experimental=self._experimental)
+            info = replace(info, wdl=None)
+            wdl = None
         changes = {
             name: value for name in _PROGRESS_FIELDS
             if (value := getattr(info.progress, name)) is not None
@@ -263,8 +305,15 @@ class SearchInfoAccumulator:
             return bool(changes)
 
         self._sequence += 1
-        black_score = normalize_score(info.score, self._context.position.side_to_move) if has_score else None
-        sample = SearchSample(self._sequence, info, black_score)
+        black_score = normalize_score(info.score, root.side_to_move) if has_score else None
+        if wdl is not None and root.side_to_move == "white":
+            wdl = replace(wdl, win=wdl.loss, loss=wdl.win)
+        sample = SearchSample(self._sequence, info, black_score, wdl)
+        if info.rank == 1:
+            self._pending_trial = (sample, trial) if trial is not None else None
+        else:
+            self._experimental = None
+            self._pending_trial = None
         previous = self._candidates.get(info.rank)
         if previous is None:
             previous = RankedSearchResult(info.rank)
@@ -273,12 +322,26 @@ class SearchInfoAccumulator:
             sample if has_score else previous.latest_score,
             sample if has_pv else previous.latest_pv,
             sample if black_score is not None and info.pv else previous.latest_pair,
+            sample if wdl is not None else None,
         )
         return True
 
-    def snapshot(self) -> SearchSnapshot:
+    def snapshot(self, reply: BestMoveResponse | None = None, last_info: str | None = None) -> SearchSnapshot:
+        candidates = [self._candidates[rank] for rank in sorted(self._candidates)]
+        if reply is not None and reply.move is not None and self._pending_trial is not None:
+            sample, wdl = self._pending_trial
+            if (sample.info.pv[0] == reply.move.to_usi()
+                    and (not self._strict_reference or sample.info.raw_text == last_info)):
+                black_wdl = (replace(wdl, win=wdl.loss, loss=wdl.win)
+                             if self._context.position.side_to_move == "white" else wdl)
+                confirmed = replace(sample, info=replace(sample.info, wdl=wdl), black_wdl=black_wdl)
+                primary = candidates[0]
+                candidates[0] = replace(
+                    primary, latest_pv=confirmed, latest_wdl=confirmed,
+                    latest_score=confirmed if primary.latest_score is sample else primary.latest_score,
+                    latest_pair=confirmed if primary.latest_pair is sample else primary.latest_pair,
+                )
         return SearchSnapshot(
-            self._context, self._progress,
-            tuple(self._candidates[rank] for rank in sorted(self._candidates)),
+            self._context, self._progress, tuple(candidates),
             self._latest_progress_info,
         )

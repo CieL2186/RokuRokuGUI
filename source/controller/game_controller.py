@@ -8,6 +8,7 @@ from functools import partial
 from itertools import count
 from pathlib import Path
 from threading import Event
+from uuid import uuid4
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
@@ -20,10 +21,13 @@ from source.controller.match_controller import (
 from source.controller.match_clock import MatchClock
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.game_result import GameResult, InterruptionOrigin
-from source.controller.match_search_info import EvaluationHistory, MatchSearchSnapshot
+from source.controller.match_search_info import EvaluationHistory, MatchSearchSnapshot, WinRateHistory
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
 from source.debug_log import PAUSE_EVENT_LABELS, DebugLogInbox, LogContext, LogEngine, LogKind, LogSeat
 from source.engine.ai_worker import AIWorker, EngineSearch
+from source.engine.experimental_wdl import (
+    EXPERIMENTAL_CONDITIONS, REFERENCE_CONDITIONS, ExperimentalWDLCheck, ExperimentalWDLManifest, ReferenceWDLPreset,
+)
 from source.engine.search_info import SearchEngine
 from source.engine.search_limits import (
     SEARCH_MODE_LABELS,
@@ -79,6 +83,10 @@ class GameController:
         self.match_clock: MatchClock | None = None
         self._engines: dict[str, AIPlayer] = {}
         self._awaiting_ready: set[AIPlayer] = set()
+        self._experimental_manifest: ExperimentalWDLManifest | None = None
+        self._reference_preset: ReferenceWDLPreset | None = None
+        self._experimental_check: ExperimentalWDLCheck | None = None
+        self._experimental_reason = ""
         self._after_reap: Callable[[], None] | None = None
         self._confirm_rematch = confirm_rematch
         self._pending_rematch: RematchRequest | None = None
@@ -129,6 +137,9 @@ class GameController:
 
     def evaluation_history(self) -> EvaluationHistory:
         return self.match_controller.search_info.history()
+
+    def win_rate_history(self) -> WinRateHistory:
+        return self.match_controller.search_info.win_rate_history()
 
     @property
     def search_view_identity(self) -> tuple[int, int]:
@@ -345,14 +356,19 @@ class GameController:
 
     def new_game_from_settings(
         self, settings: dict[str, object], *, on_accepted: Callable[[], None] | None = None,
+        experimental_manifest: ExperimentalWDLManifest | None = None,
+        experimental_consent: bool | None = None,
     ) -> None:
         if not isinstance(settings, dict):
             raise ValueError("対局設定は辞書で指定してください。")
-        self._request_new_game(settings, None, on_accepted=on_accepted)
+        self._request_new_game(settings, None, on_accepted=on_accepted, experimental_manifest=experimental_manifest,
+                               experimental_consent=experimental_consent)
 
     def _request_new_game(
         self, settings: dict[str, object] | None, position: Position | None, *,
         on_accepted: Callable[[], None] | None = None,
+        experimental_manifest: ExperimentalWDLManifest | None = None,
+        experimental_consent: bool | None = None,
     ) -> None:
         if self._closing or (self._replay_active and on_accepted is None):
             return
@@ -386,6 +402,7 @@ class GameController:
         self._game_result = None
         self._after_reap = partial(
             self._begin_new_game, settings, position, match_clock=match_clock, end_settings=end_settings,
+            experimental_manifest=experimental_manifest, experimental_consent=experimental_consent,
         )
         self.match_controller.interrupt("対局を中断しました。")
         if self._engines:
@@ -396,6 +413,8 @@ class GameController:
         self, settings: dict[str, object] | None, position: Position | None, *,
         match_clock: MatchClock | None = None, end_settings: EndSettings = EndSettings(),
         rematch: bool = False, implicit_start: bool = False,
+        experimental_manifest: ExperimentalWDLManifest | None = None,
+        experimental_consent: bool | None = None,
     ) -> None:
         was_switching = self._switching_match
         self._switching_match = True
@@ -415,6 +434,12 @@ class GameController:
                 self._move_list_widget.clear_moves()
 
             self._match_settings = settings
+            self._experimental_manifest = experimental_manifest
+            self._reference_preset = None
+            self._experimental_check = None
+            self._experimental_reason = ""
+            if experimental_manifest is not None:
+                self._experimental_reason = experimental_manifest.match_problem(settings or {}, end_settings)
             self._autosave = (settings or {}).get("autosave", AutosaveSettings())
             self.match_clock = match_clock
             self.match_controller.set_match_clock(self.match_clock)
@@ -423,7 +448,16 @@ class GameController:
                 position, defer_start=True, end_settings=end_settings, implicit_start=implicit_start,
                 ai_move_min_ms=(settings or {}).get("ai_move_min_ms", 0),
             )
-            self._start_engines()
+            if experimental_manifest is not None and not self._experimental_reason:
+                self._experimental_check = ExperimentalWDLCheck(
+                    experimental_manifest, self.match_controller.undo_generation,
+                    allow_output=(experimental_consent if experimental_consent is not None
+                                  else experimental_manifest.reference is None),
+                )
+            if self._experimental_check is None:
+                self._start_engines()
+            else:
+                self._start_engines(experimental_check=self._experimental_check)
         finally:
             self._switching_match = was_switching
 
@@ -458,10 +492,31 @@ class GameController:
                                     or self._debug_log_callback is not None else None),
                 search_settings=search_settings,
                 series_id=self._series_id,
+                reference_preset=self._reference_preset,
             )
         return HumanPlayer(side, self)
 
-    def _start_engines(self) -> None:
+    def experimental_wdl_status(self) -> tuple[str, str]:
+        if self._experimental_manifest is None:
+            return "", ""
+        reason, check = self._experimental_reason, self._experimental_check
+        status = "試験的WDL｜両AIの適用条件を照合中"
+        if check is not None:
+            if check.approved is False:
+                reason = check.reason
+            elif check.approved and check.undo_generation != self.match_controller.undo_generation:
+                reason = "待った後の探索は照合時の継続条件から外れます。"
+            elif check.revoked.is_set():
+                reason = "探索を中断したため、連続探索条件から外れます。"
+            elif check.approved:
+                status = ("試験的WDL｜配置5〜12手目の参考値" if check.allow_output
+                          else "配布プリセット｜試験的WDLの要求はOFF")
+        if reason:
+            status = f"試験的WDL無効｜{reason}"
+        conditions = REFERENCE_CONDITIONS if self._experimental_manifest.reference else EXPERIMENTAL_CONDITIONS
+        return status, f"{conditions}\n\n{self._experimental_manifest.source.accuracy}"
+
+    def _start_engines(self, *, experimental_check: ExperimentalWDLCheck | None = None) -> None:
         players = tuple(
             player for player in (self.black_player, self.white_player)
             if isinstance(player, AIPlayer)
@@ -492,7 +547,10 @@ class GameController:
                     seat=LogSeat(player.side), series_id=self._series_id,
                     match_id=self.match_controller.match_id, ai_seats=tuple(LogSeat(p.side) for p in players),
                 ))
-            player.start_engine()
+            if experimental_check is None:
+                player.start_engine()
+            else:
+                player.start_engine(experimental_check=experimental_check)
 
     def _on_engine_ready(self, player: AIPlayer) -> None:
         if (player not in self._awaiting_ready or self._engines.get(player.side) is not player
@@ -500,6 +558,12 @@ class GameController:
             return
         self._awaiting_ready.remove(player)
         if not self._awaiting_ready:
+            check = self._experimental_check
+            if check is not None and check.approved and check.manifest.reference is not None:
+                self._reference_preset = preset = check.manifest.reference
+                self.match_controller.use_reference_continuation(preset.prefix, preset.censor_at)
+                for engine in self._engines.values():
+                    engine.reference_preset = preset
             self._record_system("対局準備完了")
             self.match_controller.complete_preparation()
 
@@ -717,6 +781,9 @@ class GameController:
             return False
         self.clear_human_selection()
         if (stop := match.stopping_search) is not None:
+            check = self._experimental_check
+            if check is not None and check.manifest.reference is not None:
+                check.revoked.set()
             self._engines[stop.request.side].pause_search(stop)
         elif match.state is GameState.PAUSED:
             self._record_system("停止完了", kind=LogKind.PAUSE_COMPLETED)
@@ -824,6 +891,9 @@ class GameController:
 
     def _resume_after_undo(self, count: int) -> None:
         if undone_count := self.match_controller.undo_moves(count, defer_start=True):
+            if self._experimental_manifest is not None:
+                self._experimental_check = None
+                self._experimental_reason = "終局後の待ったでは試験的WDLを再要求しません。"
             self._game_result = None
             # A resumed match can itself end during preparation.
             if self._terminal_capture and self._terminal_capture.key[1] != self.match_controller.match_id:
@@ -1284,14 +1354,17 @@ class AIPlayer(QObject):
         *,
         search_settings: SearchSettings | None = None,
         series_id: int | None = None,
+        reference_preset: ReferenceWDLPreset | None = None,
     ) -> None:
         super().__init__()
         self.side = side
         self.engine_path = engine_path
         self.debug_log_callback = debug_log_callback
         self.search_settings = search_settings
+        self.reference_preset = reference_preset
         self._series_id = series_id
         self._engine_generation = 0
+        self._engine_run_id: str | None = None
         self._executable_name = Path(engine_path).name
         self.match_controller: MatchController | None = None
 
@@ -1359,8 +1432,11 @@ class AIPlayer(QObject):
         self.record_search_event(request, LogKind.TURN, "AI手番開始")
         position_command = self.match_controller.get_position_command()
         clock = self.match_controller.match_clock
+        settings = self.search_settings
+        if self.reference_preset is not None:
+            settings = self.reference_preset.search_settings(self.match_controller.position.phase)
         go_command, timeout_ms, fallback_reason = build_search_limits(
-            clock, request.side, self.search_settings,
+            clock, request.side, settings,
             elapsed_ms=clock.elapsed_ms() if clock is not None and clock.turn_resumed else 0,
         )
         if self.match_controller.check_timeout():
@@ -1369,7 +1445,7 @@ class AIPlayer(QObject):
             self.record_search_event(request, LogKind.SYSTEM, fallback_reason)
         mailbox = self.match_controller.open_search_info(
             request, SearchEngine(self._engine_generation, self._engine_identity or USIIdentity(),
-                                  self._executable_name), self._series_id,
+                                  self._executable_name, self._engine_run_id), self._series_id,
         )
         cancellation = Event()
         self._submitted_search = request, cancellation
@@ -1387,13 +1463,14 @@ class AIPlayer(QObject):
             self._submitted_search[1].set()
         self._pause_requested.emit(stop)
 
-    def start_engine(self) -> None:
+    def start_engine(self, *, experimental_check: ExperimentalWDLCheck | None = None) -> None:
         if self.is_busy or self._closing.is_set():
             return
         match = self.match_controller
         self.engine_match_id = match.match_id if match is not None else None
         self._engine_identity = None
         self._engine_generation = next(self._engine_generations)
+        self._engine_run_id = uuid4().hex
         if self._engine_context is not None:
             self._engine_context = replace(
                 self._engine_context, engine=LogEngine(self._engine_generation, self._executable_name),
@@ -1412,10 +1489,12 @@ class AIPlayer(QObject):
             if self._debug_inbox is not None:
                 self._debug_inbox.post(LogKind.ENGINE, f"探索設定: {description}", self._engine_context)
         self._thread = QThread(self)
+        trial = {} if experimental_check is None else {"experimental_check": experimental_check}
         self._worker = AIWorker(
             side=self.side,
             engine_path=self.engine_path,
             closing_requested=self._closing,
+            **trial,
         )
         if self._debug_inbox is not None:
             self._worker.set_debug_log(self._debug_inbox, self._engine_context, legacy=legacy)

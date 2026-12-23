@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from source.core.move import Move
 from source.engine.search_info import CentipawnScore, MateScore, SearchContext, SearchMailbox, SearchUpdate
-from source.engine.usi_parser import RawSearchScore
+from source.engine.usi_parser import RawSearchScore, WinDrawLoss
 
 if TYPE_CHECKING:
     from source.controller.match_controller import SearchRequest
@@ -69,6 +69,34 @@ class EvaluationHistory:
     evicted_through_ply: int
 
 
+@dataclass(frozen=True, slots=True)
+class WinRatePoint:
+    context: SearchContext
+    move: Move
+    wdl: WinDrawLoss
+    depth: int | None
+
+    @property
+    def ply(self) -> int:
+        return self.context.confirmed_plies
+
+    def follows(self, previous: WinRatePoint) -> bool:
+        return (
+            self.ply == previous.ply + 2 and self.context.engine == previous.context.engine
+            and self.context.position.side_to_move == previous.context.position.side_to_move
+            and (self.wdl.version, self.wdl.model_id, self.wdl.phase)
+            == (previous.wdl.version, previous.wdl.model_id, previous.wdl.phase)
+            and self.wdl.experimental == previous.wdl.experimental
+            and not self.wdl.is_decisive
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class WinRateHistory:
+    points: tuple[WinRatePoint, ...]
+    evicted_through_ply: int | None
+
+
 class MatchSearchInfo:
     def __init__(self) -> None:
         self._match_id = 0
@@ -77,6 +105,8 @@ class MatchSearchInfo:
         self._previous: dict[str, MatchSearchResult] = {}
         self._points: deque[EvaluationPoint] = deque(maxlen=MAX_EVALUATION_POINTS)
         self._evicted_through_ply = 0
+        self._win_rates: deque[WinRatePoint] = deque(maxlen=MAX_EVALUATION_POINTS)
+        self._win_rate_evicted_through: int | None = None
         self._end_reason: str | None = None
 
     def _clear_searches(self, match_id: int) -> None:
@@ -92,12 +122,20 @@ class MatchSearchInfo:
         self._clear_searches(match_id)
         self._points.clear()
         self._evicted_through_ply = 0
+        self._win_rates.clear()
+        self._win_rate_evicted_through = None
 
     def undo(self, match_id: int, confirmed_plies: int) -> None:
         self._clear_searches(match_id)
         while self._points and self._points[-1].ply > confirmed_plies:
             self._points.pop()
         self._evicted_through_ply = min(self._evicted_through_ply, confirmed_plies)
+        while self._win_rates and self._win_rates[-1].ply >= confirmed_plies:
+            self._win_rates.pop()
+        if self._win_rate_evicted_through is not None:
+            self._win_rate_evicted_through = min(self._win_rate_evicted_through, confirmed_plies - 1)
+            if self._win_rate_evicted_through < 0:
+                self._win_rate_evicted_through = None
 
     def begin(self, context: SearchContext) -> SearchMailbox:
         if self._mailbox is not None:
@@ -129,6 +167,11 @@ class MatchSearchInfo:
             return
         self._previous[request.side] = result
         primary = next((row for row in result.update.snapshot.candidates if row.rank == 1), None)
+        wdl = primary.latest_wdl if primary is not None else None
+        if wdl is not None and wdl.black_wdl is not None and wdl.info.pv and wdl.info.pv[0] == move.to_usi():
+            if len(self._win_rates) == MAX_EVALUATION_POINTS:
+                self._win_rate_evicted_through = self._win_rates[0].ply
+            self._win_rates.append(WinRatePoint(context, move, wdl.black_wdl, wdl.info.progress.depth))
         score = primary.latest_score if primary is not None else None
         if score is None or score.black_score is None or score.info.score is None:
             return
@@ -156,3 +199,6 @@ class MatchSearchInfo:
 
     def history(self) -> EvaluationHistory:
         return EvaluationHistory(self._match_id, tuple(self._points), self._evicted_through_ply)
+
+    def win_rate_history(self) -> WinRateHistory:
+        return WinRateHistory(tuple(self._win_rates), self._win_rate_evicted_through)

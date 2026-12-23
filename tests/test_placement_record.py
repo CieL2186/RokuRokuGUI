@@ -355,8 +355,12 @@ class LivePlacementRecordTest(unittest.TestCase):
         self.assertIs(snapshot.record.result.reason, RecordedEndReason.INTERRUPTED)
 
     def test_pausing_search_excludes_old_bestmove(self):
+        received = []
+        self.game._debug_log_callback = received.append
         self.start_ai("hold")
-        self.wait(lambda: self.match.state is GameState.WAIT_AI)
+        # The fake engine enters its stop/restart scenario only after it receives go.
+        self.wait(lambda: self.match.state is GameState.WAIT_AI
+                  and any(line.startswith("[black] < info string searching ") for line in received))
         self.assertTrue(self.game.pause_match())
         self.assertIs(self.match.state, GameState.PAUSING)
         self.assertEqual(self.game.capture_match_record().record.placement.plies, 0)

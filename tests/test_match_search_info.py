@@ -25,6 +25,7 @@ from source.gui.main_window import MainWindow
 from source.kifu.autosave import AutosaveSettings
 from source.kifu.ki2_reader import load_ki2
 from test_ai_move_pacing import ManualTimer
+from test_analysis_controller import ENABLE_WDL
 from test_engine_communication import PYTHON
 
 
@@ -45,6 +46,21 @@ class EvaluationHistoryTest(unittest.TestCase):
         self.assertFalse(buffer.offer("depth 4 score cp 5 nodes 11 pv N*1f multipv 2"))
         self.assertTrue(buffer.offer("depth 4 score mate -0 nodes 11 time 4 pv resign"))
         self.assertEqual(len(buffer.take()), 1)
+
+    def test_complete_wdl_rows_coalesce_with_later_rows_that_omit_wdl(self):
+        buffer = CompleteInfoBuffer()
+        wdl = "rrwdl v1 calibrated.1 placement 650 120 230"
+        for depth in range(8000):
+            rank = depth % MAX_SEARCH_CANDIDATES + 1
+            self.assertTrue(buffer.offer(f"depth {depth} score cp 1 multipv {rank} nodes 2 {wdl} pv N*1f"))
+        latest = "depth 8000 score cp 2 multipv 1 nodes 3 pv K*1f"
+        self.assertTrue(buffer.offer(latest))
+        batch = buffer.take()
+        self.assertEqual(len(batch), MAX_SEARCH_CANDIDATES)
+        self.assertEqual(batch[-1], latest)
+        self.assertEqual([USIParser.parse_info(row).rank for row in batch], [*range(2, 9), 1])
+        self.assertTrue(all(USIParser.parse_info(row).wdl is not None for row in batch[:-1]))
+        self.assertIsNone(USIParser.parse_info(latest).wdl)
 
     def test_bounded_points_and_truncation_after_successful_undo(self):
         with redirect_stdout(StringIO()):
@@ -101,7 +117,11 @@ class MatchSearchInfoTest(unittest.TestCase):
 
     def worker(self, side, **kwargs):
         self.players.append(self.game.black_player if side == "black" else self.game.white_player)
-        worker = AIWorker(side, **kwargs, arguments=("-u", str(FIXTURE), self.modes[side], str(self.release)))
+        mode = self.modes[side]
+        arguments = ("-u", str(FIXTURE), mode, str(self.release))
+        if mode.startswith("wdl"):
+            arguments += (str(self.root / f"usi-{side}.txt"),)
+        worker = AIWorker(side, **kwargs, arguments=arguments)
         worker.info.connect(lambda *args: self.info_signals.append(args), Qt.ConnectionType.DirectConnection)
         return worker
 
@@ -190,6 +210,72 @@ class MatchSearchInfoTest(unittest.TestCase):
                 self.assertEqual(self.game.evaluation_history().points[0].black_score.value, 120)
                 self.assertEqual(self.info_signals, [])
                 self.assertEqual(sum(line.startswith("[black] < info ") for line in legacy), 1)
+
+    def test_live_wdl_negotiation_flood_limits_and_undo(self):
+        self.start(white="wdl_flood")
+        self.wait(lambda: self.match.state is GameState.WAIT_HUMAN)
+        self.assertTrue(self.game.submit_human_move(move_from_usi("N*1f")))
+        self.wait(lambda: self.match.state is GameState.WAIT_HUMAN and len(self.match.position.move_history) == 2)
+        before = self.game.search_info_snapshot().white.previous.update.snapshot
+        commands = (self.root / "usi-white.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(commands[:4], ["usi", ENABLE_WDL, "isready", "usinewgame"])
+        self.assertEqual(len(before.candidates), MAX_SEARCH_CANDIDATES)
+        first, second, *_, last = before.candidates
+        self.assertEqual((first.latest_wdl.black_wdl.win, first.latest_wdl.black_wdl.draw,
+                          first.latest_wdl.black_wdl.loss), (230, 120, 650))
+        self.assertEqual((before.context.confirmed_plies, before.context.position.side_to_move), (1, "white"))
+        self.assertEqual(first.latest_score.black_score.value, -121)
+        self.assertIs(first.latest_wdl, first.latest_pair)
+        self.assertIsNone(second.latest_wdl)
+        self.assertEqual(last.latest_wdl.info.score.token, "7999")
+        self.assertEqual(self.game.evaluation_history().points[0].black_score.value, -121)
+        self.assertEqual(self.info_signals, [])
+
+        self.game.undo_move()
+        self.assertIsNone(self.game.search_info_snapshot().white.previous)
+        self.assertEqual(self.match.position.move_history, [])
+        self.assertTrue(self.game.submit_human_move(move_from_usi("N*1f")))
+        self.wait(lambda: self.match.state is GameState.WAIT_HUMAN and len(self.match.position.move_history) == 2)
+        after = self.game.search_info_snapshot().white.previous.update.snapshot
+        self.assertGreater(after.context.search_id, before.context.search_id)
+        self.assertGreater(after.context.undo_generation, before.context.undo_generation)
+        self.assertEqual(after.context.engine, before.context.engine)
+        self.assertEqual(after.candidates[0].latest_wdl.black_wdl, first.latest_wdl.black_wdl)
+        old_match = self.match.match_id
+        self.start()
+        self.wait(lambda: self.match.match_id != old_match and self.match.state is GameState.WAIT_HUMAN)
+        self.assertIsNone(self.game.search_info_snapshot().white.previous)
+
+    def test_live_wdl_isolated_between_paused_and_restarted_searches(self):
+        opened = []
+        original = self.match.open_search_info
+
+        def capture(*args):
+            mailbox = original(*args)
+            opened.append(mailbox)
+            return mailbox
+
+        with patch.object(self.match, "open_search_info", side_effect=capture):
+            self.start("wdl_pause")
+            self.wait(lambda: self.current() is not None and self.current().update.snapshot.candidates)
+            before = self.current().update.snapshot
+            self.assertEqual(before.candidates[0].latest_wdl.black_wdl.model_id, "calibrated.1")
+            self.assertTrue(self.game.pause_match())
+            self.wait(lambda: self.match.state is GameState.PAUSED)
+            self.assertIs(self.current().update.snapshot, before)
+            self.assertTrue(self.game.resume_match())
+            next_search = self.current().update.snapshot
+            self.assertNotEqual(next_search.context.search_id, before.context.search_id)
+            self.assertEqual(next_search.context.position, before.context.position)
+            opened[1].publish(SearchUpdate(before))
+            self.assertEqual(opened[1].read().snapshot.candidates, ())
+            self.release.touch()
+            self.wait(lambda: self.match.state is GameState.WAIT_HUMAN)
+            after = self.game.search_info_snapshot().black.previous.update.snapshot
+            self.assertEqual(after.context, next_search.context)
+            self.assertIsNone(after.candidates[0].latest_wdl)
+            self.assertEqual(after.candidates[0].latest_score.black_score.value, 222)
+            self.assertIs(opened[0].read().snapshot, before)
 
     def test_mismatching_pv_and_bestmove_are_retained_without_a_graph_point(self):
         self.start("mismatch")

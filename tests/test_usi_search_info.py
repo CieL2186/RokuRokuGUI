@@ -10,7 +10,7 @@ from source.engine.search_info import (
 )
 from source.engine.usi_parser import (
     MAX_PV_MOVES, MAX_SEARCH_CANDIDATES, MAX_SEARCH_INFO_BYTES, RawSearchScore, ResponseKind, ScoreBound,
-    ScoreKind, SearchProgress, USIIdentity, USIParser, move_from_usi,
+    ScoreKind, SearchProgress, USIIdentity, USIParser, WinDrawLoss, move_from_usi,
 )
 
 
@@ -131,6 +131,105 @@ class SearchInfoTest(unittest.TestCase):
         self.assertEqual(second.latest_pair.black_score.value, -135)
         third = self.info(MULTIPV_THREE)
         self.assertEqual((third.rank, third.pv), (3, ("1b1c",)))
+
+    def test_wdl_is_parsed_with_its_score_rank_depth_and_pv(self):
+        line = MULTIPV_TWO.replace(" pv ", " rrwdl v1 V2-calibration_0.1 placement 580 130 290 pv ")
+        info = self.info(line)
+        self.assertEqual(info.wdl, WinDrawLoss("v1", "V2-calibration_0.1", "placement", 580, 130, 290))
+        self.assertEqual((info.rank, info.progress, info.score, info.pv),
+                         (2, self.info(MULTIPV_TWO).progress, RawSearchScore(ScoreKind.CP, "-135"),
+                          ("R*6f", "B*6a", "1e1d", "2b2c")))
+        self.assertFalse(info.wdl.is_decisive)
+
+    def test_wdl_model_identifier_may_be_a_keyword_or_use_all_64_characters(self):
+        for model in ("pv", "rrwdl", "multipv", "a" * 64):
+            with self.subTest(model=model):
+                info = self.info(f"info rrwdl v1 {model} match 0 1000 0 pv 1b1c")
+                self.assertEqual(info.wdl, WinDrawLoss("v1", model, "match", 0, 1000, 0))
+                self.assertEqual(info.pv, ("1b1c",))
+        decisive = self.info("info score mate -0 rrwdl v1 decisive-v1 match 0 0 1000 pv resign").wdl
+        self.assertTrue(decisive.is_decisive)
+
+    def test_bad_wdl_preserves_unambiguous_standard_fields(self):
+        for field in (
+            "rrwdl v2 future placement 580 130 290", "rrwdl v1 model future 580 130 290",
+            "rrwdl v1 bad/id placement 580 130 290", "rrwdl v1 勝率 placement 580 130 290",
+            f"rrwdl v1 {'x' * 65} placement 580 130 290", "rrwdl v1 model placement -1 1 1000",
+            "rrwdl v1 model placement 1001 0 0", "rrwdl v1 model placement 580 130 291",
+            "rrwdl v1 model placement ５８０ 130 290", "rrwdl v1 model placement 580 130",
+            "rrwdl v1 pv placement 580 130", "rrwdl v1 pv invalid-phase 580 130 290",
+            "rrwdl v1 model placement 580 130 290 0",
+            "rrwdl v1 model placement " + "9" * 5000 + " 0 0",
+            "rrwdl v1 x placement 580 130 290 rrwdl v1 y placement 130 580 290",
+        ):
+            with self.subTest(field=field[:100]):
+                info = self.info(f"info depth 6 score cp 141 multipv 2 {field} pv R*6f B*6a")
+                self.assertIsNone(info.wdl)
+                self.assertEqual((info.rank, info.progress.depth, info.score.token, info.pv),
+                                 (2, 6, "141", ("R*6f", "B*6a")))
+        self.assertIsNone(USIParser.parse_info("rrwdl v9 missing multipv invalid score cp 141 pv R*6f"))
+
+    def test_wdl_requires_a_nonempty_pv_immediately_after_its_fields(self):
+        field = "rrwdl v1 model placement 580 130 290"
+        for body, expected_pv in (
+            (field, None), (field + " pv", ()), (field + " nodes 3 pv R*6f", ("R*6f",)),
+            ("pv R*6f " + field, ("R*6f",)),
+        ):
+            with self.subTest(body=body):
+                info = self.info("info score cp 12 " + body)
+                self.assertEqual(info.score.token, "12")
+                self.assertEqual(info.pv, expected_pv)
+                self.assertIsNone(info.wdl)
+        self.assertIsNone(USIParser.parse_info(f"score cp 12 pv R*6f {field} multipv 2"))
+        self.assertEqual(self.info(f"info string {field} pv R*6f").message, f"{field} pv R*6f")
+
+    def test_wdl_uses_the_immutable_root_side_and_requires_negotiation_and_matching_phase(self):
+        line = self.info("info depth 4 score cp 20 rrwdl v1 model placement 640 110 250 pv K*6a")
+        for side, expected in (("black", (640, 110, 250)), ("white", (250, 110, 640))):
+            with self.subTest(side=side):
+                context = self.context(side, search_id=3)
+                tracker = SearchInfoAccumulator(context, wdl_enabled=True)
+                tracker.update(line)
+                snapshot = tracker.snapshot()
+                candidate, = snapshot.candidates
+                self.assertIs(candidate.latest_wdl, candidate.latest_pair)
+                self.assertIs(candidate.latest_wdl.info, line)
+                self.assertEqual(candidate.latest_wdl.black_wdl, WinDrawLoss("v1", "model", "placement", *expected))
+                self.assertEqual(snapshot.context.engine.generation, 7)
+                self.assertEqual(snapshot.context.search_id, 3)
+                self.assertEqual(snapshot.context.position.side_to_move, side)
+        unnegotiated = SearchInfoAccumulator(self.context())
+        unnegotiated.update(line)
+        mismatch = SearchInfoAccumulator(self.context(), wdl_enabled=True)
+        mismatch.update(self.info("info depth 4 score cp 20 rrwdl v1 model match 640 110 250 pv K*6f"))
+        for tracker in (unnegotiated, mismatch):
+            snapshot = tracker.snapshot()
+            self.assertIsNone(snapshot.latest_progress_info.wdl)
+            self.assertIsNone(snapshot.candidates[0].latest_wdl)
+            self.assertIsNone(snapshot.candidates[0].latest_pair.info.wdl)
+            self.assertEqual(snapshot.candidates[0].latest_pair.black_score.value, 20)
+
+    def test_candidate_wdl_expires_on_later_candidate_rows_and_survives_progress_only(self):
+        tracker = SearchInfoAccumulator(self.context(), wdl_enabled=True)
+        for rank, move in ((1, "B*6f"), (2, "R*6f")):
+            tracker.update(self.info(f"info depth 4 multipv {rank} score cp 20 "
+                                     f"rrwdl v1 model placement 640 110 250 pv {move}"))
+        first, second = tracker.snapshot().candidates
+        tracker.update(self.info("info depth 5 nodes 300"))
+        self.assertEqual(tracker.snapshot().candidates, (first, second))
+        tracker.update(self.info("info depth 4 multipv 1 pv N*6f"))
+        replaced, unaffected = tracker.snapshot().candidates
+        self.assertEqual(replaced.latest_pv.info.pv, ("N*6f",))
+        self.assertIs(replaced.latest_pair, first.latest_pair)
+        self.assertIsNone(replaced.latest_wdl)
+        self.assertIs(unaffected, second)
+        tracker.update(self.info("info depth 5 multipv 1 rrwdl v1 second-model placement 500 150 350 pv N*6f"))
+        updated = tracker.snapshot().candidates[0]
+        self.assertIs(updated.latest_wdl, updated.latest_pv)
+        self.assertEqual(updated.latest_wdl.black_wdl.model_id, "second-model")
+        self.assertIsNone(updated.latest_wdl.black_score)
+        tracker.update(self.info("info depth 6 multipv 1 score cp 30"))
+        self.assertIsNone(tracker.snapshot().candidates[0].latest_wdl)
 
     def test_partial_score_and_pv_never_make_a_pair(self):
         tracker = SearchInfoAccumulator(self.context())

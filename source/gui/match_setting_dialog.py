@@ -34,6 +34,9 @@ from source.gui.ai_move_preferences import DEFAULT_AI_MOVE_MIN_MS
 from source.gui.kifu_dialogs import KifuDialogs
 from source.kifu.autosave import AutosaveSettings, BASIC_APPROVAL_VERSION
 from source.kifu.ki2_writer import Ki2OutputFormat
+from source.engine.experimental_wdl import (
+    EXPERIMENTAL_CONDITIONS, REFERENCE_CONDITIONS, ExperimentalWDLManifest, load_experimental_manifest,
+)
 from source.engine.search_limits import (
     DEFAULT_SEARCH_RESPONSE_LIMIT_MINUTES,
     FIXED_WORK_MODES,
@@ -60,6 +63,7 @@ class MatchSettingDialog(QDialog):
         self._autosave_defaults = AutosaveSettings()
         self._match_autosave = self._autosave_defaults
         self.autosave_to_remember: AutosaveSettings | None = None
+        self._experimental_manifest: ExperimentalWDLManifest | None = None
         self._directory_check: Future | None = None
         self._directory_choice: AutosaveSettings | None = None
         self._directory_timer = QTimer(self)
@@ -94,6 +98,7 @@ class MatchSettingDialog(QDialog):
         left_layout.addWidget(self._create_black_group())
         left_layout.addWidget(self._create_white_group())
         left_layout.addWidget(self._create_search_group())
+        left_layout.addWidget(self._create_experimental_group())
         left_layout.addWidget(self._create_start_position_group())
         left_layout.addWidget(self._create_kifu_save_group())
         left_layout.addStretch()
@@ -827,6 +832,53 @@ class MatchSettingDialog(QDialog):
 
         return {f"{side}_search_settings": settings_by_row[key] for side, key in active_rows.items()}
 
+    def _create_experimental_group(self) -> QGroupBox:
+        group = QGroupBox("試験的WDL")
+        layout = QVBoxLayout(group)
+        self.experimental_wdl_check = QCheckBox("条件を確認し、この対局だけ試験的WDLを要求する")
+        self.experimental_manifest_button = QPushButton("試験用マニフェストを選ぶ…")
+        self.experimental_preset_check = QCheckBox("この対局に配布プリセット C0001 を使う")
+        self.experimental_wdl_note = QLabel()
+        self.experimental_wdl_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.experimental_wdl_note.setWordWrap(True)
+        for widget in (self.experimental_manifest_button, self.experimental_preset_check,
+                       self.experimental_wdl_check, self.experimental_wdl_note):
+            layout.addWidget(widget)
+        self.experimental_manifest_button.clicked.connect(self._choose_experimental_manifest)
+        self.reset_experimental_wdl()
+        return group
+
+    def reset_experimental_wdl(self) -> None:
+        self._experimental_manifest = None
+        self.experimental_wdl_check.setChecked(False)
+        self.experimental_preset_check.setChecked(False)
+        self.experimental_preset_check.hide()
+        self.experimental_wdl_note.setText(EXPERIMENTAL_CONDITIONS)
+
+    def _choose_experimental_manifest(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "試験用マニフェスト", "", "JSON (*.json)")
+        if path:
+            self.set_experimental_manifest(Path(path))
+
+    def set_experimental_manifest(self, path: Path) -> None:
+        self.reset_experimental_wdl()
+        try:
+            self._experimental_manifest = load_experimental_manifest(path)
+        except (ValueError, OSError, RecursionError) as exc:
+            self.experimental_wdl_note.setText(f"試験用マニフェストを確認できません。{exc}")
+        else:
+            reference = self._experimental_manifest.reference is not None
+            self.experimental_preset_check.setVisible(reference)
+            conditions = REFERENCE_CONDITIONS if reference else EXPERIMENTAL_CONDITIONS
+            self.experimental_wdl_note.setText(f"{conditions}\n{self._experimental_manifest.source.accuracy}")
+
+    @property
+    def experimental_manifest(self) -> ExperimentalWDLManifest | None:
+        manifest = self._experimental_manifest
+        if manifest is not None and manifest.reference is not None:
+            return manifest if self.experimental_preset_check.isChecked() else None
+        return manifest if self.experimental_wdl_check.isChecked() else None
+
     def accept(self) -> None:
         if self._directory_check is not None and not self._directory_check.done():
             return
@@ -842,6 +894,15 @@ class MatchSettingDialog(QDialog):
             self.search_error_label.setText(str(exc))
             self._settings_scroll_area.ensureWidgetVisible(self.search_error_label)
             return
+        if self.experimental_wdl_check.isChecked() or self.experimental_preset_check.isChecked():
+            manifest = self.experimental_manifest
+            settings = self.get_settings()
+            reason = (manifest.match_problem(settings, EndSettings.from_mapping(settings))
+                      if manifest is not None else "試験用マニフェストを選び、配布プリセットを指定してください。")
+            if reason:
+                self.experimental_wdl_note.setText(reason + "　通常対局は試験のチェックを外して開始できます。")
+                self._settings_scroll_area.ensureWidgetVisible(self.experimental_wdl_note)
+                return
         mode = Ki2OutputFormat(self.kifu_format_combo.currentData())
         raw = self.save_dir_edit.text().strip()
         choice = AutosaveSettings(

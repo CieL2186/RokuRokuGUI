@@ -10,6 +10,12 @@ from source.core.move import Move
 MAX_SEARCH_INFO_BYTES = 16 * 1024
 MAX_SEARCH_CANDIDATES = 8
 MAX_PV_MOVES = 256
+WDL_OPTION_NAME = "RokuRokuShowWDL"
+EXPERIMENTAL_WDL_OPTION = "RokuRokuAllowExperimentalWDL"
+EXPERIMENTAL_MODEL_ID = "exp-m5500k-selfplay-12k-pv1-placement-r1"
+EXPERIMENTAL_NODES = 12_000
+EXPERIMENTAL_PLACEMENT_MOVES = range(5, 13)
+WDL_MODEL_ID_PATTERN = r"[A-Za-z0-9_.-]{1,64}"
 _MAX_INFO_INTEGER = (1 << 63) - 1
 
 
@@ -80,6 +86,40 @@ class RawSearchScore:
 
 
 @dataclass(frozen=True, slots=True)
+class ExperimentalWDLSource:
+    manifest_sha256: str
+    accuracy: str
+
+
+class WDLKind(str, Enum):
+    UNCLASSIFIED = "unclassified"
+    EXPERIMENTAL = "experimental"
+    OFFICIAL = "official"
+    DECISIVE = "decisive"
+
+
+@dataclass(frozen=True, slots=True)
+class WinDrawLoss:
+    version: str
+    model_id: str
+    phase: str
+    win: int
+    draw: int
+    loss: int
+    experimental: ExperimentalWDLSource | None = None
+
+    @property
+    def kind(self) -> WDLKind:
+        if self.is_decisive:
+            return WDLKind.DECISIVE
+        return WDLKind.EXPERIMENTAL if self.experimental is not None else WDLKind.UNCLASSIFIED
+
+    @property
+    def is_decisive(self) -> bool:
+        return self.model_id == "decisive-v1"
+
+
+@dataclass(frozen=True, slots=True)
 class SearchProgress:
     depth: int | None = None
     seldepth: int | None = None
@@ -102,6 +142,7 @@ class USISearchInfo:
     pv: tuple[str, ...] | None = None
     pv_truncated: bool = False
     message: str | None = None
+    wdl: WinDrawLoss | None = None
 
 
 _INFO_NUMBERS = {
@@ -116,8 +157,10 @@ _INFO_NUMBERS = {
     "currmovenumber": "currmovenumber",
 }
 _INFO_TAILS = {"pv", "string", "refutation", "currline"}
-_INFO_FIELDS = _INFO_NUMBERS.keys() | _INFO_TAILS | {"score", "multipv", "currmove"}
+_INFO_FIELDS = _INFO_NUMBERS.keys() | _INFO_TAILS | {"score", "multipv", "currmove", "rrwdl"}
 _SCORE_BOUNDS = {bound.value: bound for bound in (ScoreBound.LOWER, ScoreBound.UPPER)}
+_WDL_MODEL_ID = re.compile(WDL_MODEL_ID_PATTERN)
+_WDL_PHASES = {"placement", "match"}
 
 
 def _info_integer(token: str, *, signed: bool = False) -> int | None:
@@ -136,6 +179,36 @@ def _info_score(kind: str, token: str, bound: ScoreBound) -> RawSearchScore | No
     if kind in ("cp", "mate") and _info_integer(token, signed=True) is not None:
         return RawSearchScore(ScoreKind(kind), token, bound)
     return None
+
+
+def _wdl_end(tokens: list[str], start: int) -> int:
+    for index in range(start, len(tokens)):
+        if tokens[index] not in _INFO_FIELDS:
+            continue
+        if index == start + 1 and index + 1 < len(tokens):
+            # A recognized phase disambiguates a MODEL_ID that is also a USI field name.
+            if tokens[index + 1] in _WDL_PHASES:
+                continue
+            # If the phase is malformed, a second pv in the expected position can still delimit the PV.
+            pv = start + 6
+            if (tokens[index] == "pv" and pv < len(tokens) and tokens[pv] == "pv"
+                    and _INFO_FIELDS.isdisjoint(tokens[index + 1:pv])):
+                continue
+        return index
+    return len(tokens)
+
+
+def _info_wdl(tokens: list[str]) -> WinDrawLoss | None:
+    if len(tokens) != 6:
+        return None
+    version, model_id, phase, *values = tokens
+    if version != "v1" or _WDL_MODEL_ID.fullmatch(model_id) is None or phase not in _WDL_PHASES:
+        return None
+    win, draw, loss = map(_info_integer, values)
+    if (win is None or draw is None or loss is None or max(win, draw, loss) > 1000
+            or win + draw + loss != 1000):
+        return None
+    return WinDrawLoss(version, model_id, phase, win, draw, loss)
 
 
 class USIParser:
@@ -178,6 +251,10 @@ class USIParser:
         return None
 
     @staticmethod
+    def parse_wdl_option(text: str, name: str = WDL_OPTION_NAME) -> bool:
+        return text.split() == ["name", name, "type", "check", "default", "false"]
+
+    @staticmethod
     def parse_info(text: str) -> USISearchInfo | None:
         """Parse an info body. Ambiguous fields never fall back to candidate 1."""
         if len(text) > MAX_SEARCH_INFO_BYTES or "\r" in text or "\n" in text:
@@ -189,7 +266,7 @@ class USIParser:
             return None
 
         rank = 1
-        score = pv = message = None
+        score = pv = message = wdl = None
         pv_truncated = False
         progress: dict[str, int | str] = {}
         seen: set[str] = set()
@@ -206,6 +283,13 @@ class USIParser:
         while index < len(tokens):
             name = tokens[index]
             index += 1
+            if name == "rrwdl":
+                end = _wdl_end(tokens, index)
+                wdl = (_info_wdl(tokens[index:end])
+                       if name not in seen and end + 1 < len(tokens) and tokens[end] == "pv" else None)
+                seen.add(name)
+                index = end
+                continue
             if name not in _INFO_FIELDS or name in seen:
                 return None
             seen.add(name)
@@ -214,10 +298,20 @@ class USIParser:
                 # These fields own the tail. A field name in a PV makes the
                 # boundary ambiguous, so don't attribute that row to any rank.
                 if name == "pv":
-                    if not _INFO_FIELDS.isdisjoint(tokens[index:]):
-                        return None
-                    pv = tuple(tokens[index:index + MAX_PV_MOVES])
-                    pv_truncated = len(tokens) - index > MAX_PV_MOVES
+                    pv_tokens = tokens[index:]
+                    if not _INFO_FIELDS.isdisjoint(pv_tokens):
+                        if "rrwdl" not in pv_tokens:
+                            return None
+                        boundary = tokens.index("rrwdl", index)
+                        end = boundary
+                        while end < len(tokens) and tokens[end] == "rrwdl":
+                            end = _wdl_end(tokens, end + 1)
+                        pv_tokens = tokens[index:boundary]
+                        if end != len(tokens) or not _INFO_FIELDS.isdisjoint(pv_tokens):
+                            return None
+                        wdl = None
+                    pv = tuple(pv_tokens[:MAX_PV_MOVES])
+                    pv_truncated = len(pv_tokens) > MAX_PV_MOVES
                 elif name == "string":
                     message = " ".join(tokens[index:])
                 break
@@ -244,7 +338,7 @@ class USIParser:
             elif number is not None:
                 progress[_INFO_NUMBERS[name]] = number
 
-        return USISearchInfo(text, rank, SearchProgress(**progress), score, pv, pv_truncated, message)
+        return USISearchInfo(text, rank, SearchProgress(**progress), score, pv, pv_truncated, message, wdl)
 
     @staticmethod
     def parse_bestmove(text: str) -> BestMoveResponse:

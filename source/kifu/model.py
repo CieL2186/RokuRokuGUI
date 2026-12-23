@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+import re
 
 from source.core.move import Move
 from source.core.position import Position
@@ -380,11 +381,42 @@ class RecordedEndSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class RecordedSearchPhases:
+    placement: SearchSettings
+    match: SearchSettings
+
+    def __post_init__(self) -> None:
+        if type(self.placement) is not SearchSettings or type(self.match) is not SearchSettings:
+            raise ValueError("配置・通常対局の探索条件が必要です。")
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedPhaseSearch:
+    black: RecordedSearchPhases | None = None
+    white: RecordedSearchPhases | None = None
+    preset_id: str | None = None
+    prescribed_opening: PlacementHistory | None = None
+
+    def __post_init__(self) -> None:
+        _optional_type(self.black, RecordedSearchPhases, "先手のフェーズ別探索条件")
+        _optional_type(self.white, RecordedSearchPhases, "後手のフェーズ別探索条件")
+        if self.black is None and self.white is None:
+            raise ValueError("フェーズ別探索条件には対象の席が必要です。")
+        _optional_type(self.preset_id, str, "対局プリセットID")
+        if self.preset_id is not None and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", self.preset_id) is None:
+            raise ValueError("対局プリセットIDが不正です。")
+        _optional_type(self.prescribed_opening, PlacementHistory, "指定配置")
+        if self.prescribed_opening is not None and not 0 < self.prescribed_opening.plies < PLACEMENT_PLIES:
+            raise ValueError("指定配置は配置開始時の1〜11手で指定してください。")
+
+
+@dataclass(frozen=True, slots=True)
 class RecordMetadata:
     version: int = KI2_METADATA_VERSION
     clock_settings: RecordedClockSettings | None = None
     clock_snapshot: RecordedClockSnapshot | None = None
     end_settings: RecordedEndSettings | None = None
+    phase_search: RecordedPhaseSearch | None = None
 
     def __post_init__(self) -> None:
         if type(self.version) is not int or self.version != KI2_METADATA_VERSION:
@@ -392,6 +424,7 @@ class RecordMetadata:
         _optional_type(self.clock_settings, RecordedClockSettings, "時計初期設定")
         _optional_type(self.clock_snapshot, RecordedClockSnapshot, "時計残高")
         _optional_type(self.end_settings, RecordedEndSettings, "終局条件設定")
+        _optional_type(self.phase_search, RecordedPhaseSearch, "フェーズ別探索条件")
 
 
 def _validate_record_fields(
@@ -407,10 +440,23 @@ def _validate_record_fields(
             raise ValueError(f"{label}の型が不正です。")
     _optional_type(started_at, datetime, "開始日時")
     _optional_type(metadata, RecordMetadata, "棋譜追加情報")
+    if metadata is not None and (phase_search := metadata.phase_search) is not None:
+        for player, settings in ((black, phase_search.black), (white, phase_search.white)):
+            if settings is not None and (player.kind is not PlayerKind.AI or player.search is not None):
+                raise ValueError("フェーズ別探索条件はAIの席に個別の探索設定として指定してください。")
     if started_at is not None and started_at.tzinfo is not None:
         offset = started_at.utcoffset()
         return started_at.replace(tzinfo=timezone(offset) if offset is not None else None)
     return started_at
+
+
+def _validate_prescribed_opening(metadata: RecordMetadata | None, placement: PlacementHistory) -> None:
+    if metadata is not None and metadata.phase_search is not None:
+        opening = metadata.phase_search.prescribed_opening
+        if opening is not None:
+            count = min(opening.plies, placement.plies)
+            if opening.moves[:count] != placement.moves[:count]:
+                raise ValueError("指定配置と確定済みの配置手順が一致しません。")
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,6 +477,7 @@ class GameRecord:
         object.__setattr__(self, "started_at", started_at)
         _optional_type(self.placement, PlacementHistory, "配置履歴")
         if self.placement is not None:
+            _validate_prescribed_opening(self.metadata, self.placement)
             if self.placement.plies != PLACEMENT_PLIES:
                 raise ValueError("対局開始局面に対応する配置履歴は12手必要です。")
             position = self.placement.to_position()
@@ -461,6 +508,7 @@ class PlacementOnlyRecord:
             raise ValueError("配置途中棋譜には0〜11手の配置履歴が必要です。")
         started_at = _validate_record_fields(self.black, self.white, self.result, self.metadata, self.started_at)
         object.__setattr__(self, "started_at", started_at)
+        _validate_prescribed_opening(self.metadata, self.placement)
         if (self.result.reason not in (
             None, RecordedEndReason.INTERRUPTED, RecordedEndReason.RESIGNATION, RecordedEndReason.TIMEOUT,
             RecordedEndReason.ILLEGAL_MOVE, RecordedEndReason.ENGINE_ERROR, RecordedEndReason.INTERNAL_ERROR,

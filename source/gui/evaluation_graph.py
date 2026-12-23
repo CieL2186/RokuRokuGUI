@@ -4,15 +4,18 @@ from dataclasses import dataclass
 from html import escape
 from math import log10
 from collections import defaultdict
+from enum import Enum
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import QComboBox, QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
-from source.controller.match_search_info import EvaluationHistory, EvaluationPoint
+from source.controller.match_search_info import EvaluationHistory, EvaluationPoint, WinRateHistory, WinRatePoint
 from source.engine.search_info import CentipawnScore, MateScore
 from source.engine.usi_parser import ScoreBound
-from source.gui.search_info_text import SIDE_NAMES, engine_name, score_text, target_text
+from source.gui.search_info_text import (
+    SIDE_NAMES, engine_name, probability_text, score_text, search_root_text, target_text, wdl_source_text, wdl_text,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,8 +32,60 @@ class EvaluationGraphData:
         return max(1, min(self.confirmed_plies, self.history.evicted_through_ply + 1))
 
 
-def point_details(point: EvaluationPoint) -> str:
+class WinRatePerspective(Enum):
+    BLACK = "先手基準"
+    OWN = "各AI自身"
+
+    def probability(self, point: WinRatePoint) -> int:
+        if self is WinRatePerspective.OWN and point.context.position.side_to_move == "white":
+            return point.wdl.loss
+        return point.wdl.win
+
+
+@dataclass(frozen=True, slots=True)
+class WinRateGraphData:
+    history: WinRateHistory
+    confirmed_plies: int
+    placement_boundary: int | None
+    ai_seats: tuple[str, ...]
+    perspective: WinRatePerspective = WinRatePerspective.BLACK
+
+    @property
+    def first_ply(self) -> int:
+        evicted = self.history.evicted_through_ply
+        return min(self.confirmed_plies, evicted + 1) if evicted is not None else 0
+
+
+GraphData = EvaluationGraphData | WinRateGraphData
+GraphPoint = EvaluationPoint | WinRatePoint
+
+
+def graph_mode_control(*, match: bool = False) -> QComboBox:
+    control = QComboBox()
+    control.setAccessibleName("グラフの指標")
+    if match:
+        control.addItem("評価値（先手基準）")
+        for perspective in WinRatePerspective:
+            control.addItem(f"推定勝率（{perspective.value}）", perspective)
+    else:
+        control.addItem("評価値", False)
+        control.addItem("推定勝率", True)
+    return control
+
+
+def point_details(point: GraphPoint, perspective: WinRatePerspective = WinRatePerspective.BLACK) -> str:
     context = point.context
+    if isinstance(point, WinRatePoint):
+        side = SIDE_NAMES[context.position.side_to_move]
+        subject = f"{side}AI自身" if perspective is WinRatePerspective.OWN else "先手"
+        chance = probability_text(perspective.probability(point))
+        depth = point.depth if point.depth is not None else "—"
+        return (
+            f"{side}AI｜{wdl_source_text(point.wdl, context.engine)}\n"
+            f"表示基準　{perspective.value}｜グラフの値　{subject}の勝率 {chance}\n"
+            f"先手基準の内訳　{wdl_text(point.wdl)}\n"
+            f"探索開始局面　{search_root_text(context)}｜選択手 {point.move.to_usi()}｜深さ {depth}"
+        )
     score = point.black_score
     kind = "詰み" if isinstance(score, MateScore) else "通常評価"
     bound = {ScoreBound.EXACT: "確定評価", ScoreBound.LOWER: "下限", ScoreBound.UPPER: "上限"}[score.bound]
@@ -49,17 +104,20 @@ class EvaluationCanvas(QWidget):
         super().__init__(parent)
         self.setAccessibleName("先手基準のAI評価値グラフ")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.data: EvaluationGraphData | None = None
-        self._hits: list[tuple[QPointF, EvaluationPoint]] = []
+        self.data: GraphData | None = None
+        self.selected_point: GraphPoint | None = None
+        self._hits: list[tuple[QPointF, GraphPoint]] = []
         self._pixmap: QPixmap | None = None
         self._render_key: tuple | None = None
 
     def sizeHint(self) -> QSize:
         return QSize(210, 164)
 
-    def set_data(self, data: EvaluationGraphData | None) -> None:
+    def set_data(self, data: GraphData | None) -> None:
         if self.data is not data:
             self.data = data
+            self.setAccessibleName(f"AIの推定勝率グラフ（{data.perspective.value}）" if isinstance(data, WinRateGraphData)
+                                   else "先手基準のAI評価値グラフ")
             self._hits.clear()
             self._pixmap = None
             self._render_key = None
@@ -77,6 +135,13 @@ class EvaluationCanvas(QWidget):
                 self._render(painter)
         painter = QPainter(self)
         painter.drawPixmap(0, 0, self._pixmap)
+        if self.selected_point is not None:
+            for location, point in self._hits:
+                if point is self.selected_point:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Text), 1))
+                    painter.drawEllipse(location, 7, 7)
+                    break
 
     def _render(self, painter: QPainter) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -93,20 +158,32 @@ class EvaluationCanvas(QWidget):
         data = self.data
         if data is None:
             return
+        win_rate = isinstance(data, WinRateGraphData)
         font_height = painter.fontMetrics().height()
-        axis = QRectF(40, 2 * font_height + 12, self.width() - 54, self.height() - 4 * font_height - 21)
+        left = max(40, painter.fontMetrics().horizontalAdvance("100%") + 6) if win_rate else 40
+        axis = QRectF(left, 2 * font_height + 12, self.width() - left - 14, self.height() - 4 * font_height - 21)
         if axis.width() <= 0 or axis.height() <= 0:
             return
 
         painter.setPen(text)
-        painter.drawText(7, font_height, "先手基準 cp")
-        x_legend = max(85, painter.fontMetrics().horizontalAdvance("先手基準 cp") + 15)
-        for side in data.ai_seats:
-            name = SIDE_NAMES[side]
+        own = win_rate and data.perspective is WinRatePerspective.OWN
+        title = "先手基準 cp"
+        suffix = ""
+        if win_rate:
+            title = "各AI自身の勝率" if own else "先手勝率（各AIの探索開始局面）"
+            suffix = "AI自身" if own else "AI"
+        painter.drawText(7, font_height, title)
+        x_legend = max(85, painter.fontMetrics().horizontalAdvance(title) + 15)
+        legend = [(side, SIDE_NAMES[side] + suffix) for side in data.ai_seats]
+        y_legend = font_height
+        legend_width = sum(21 + painter.fontMetrics().horizontalAdvance(name) for _, name in legend)
+        if win_rate and x_legend + legend_width > self.width():
+            x_legend, y_legend = 7, 2 * font_height
+        for side, name in legend:
             painter.setPen(QPen(colors[side], 2, styles[side]))
-            painter.drawLine(x_legend, font_height - 4, x_legend + 14, font_height - 4)
+            painter.drawLine(x_legend, y_legend - 4, x_legend + 14, y_legend - 4)
             painter.setPen(text)
-            painter.drawText(x_legend + 17, font_height, name)
+            painter.drawText(x_legend + 17, y_legend, name)
             x_legend += 21 + painter.fontMetrics().horizontalAdvance(name)
 
         first = data.first_ply
@@ -117,14 +194,18 @@ class EvaluationCanvas(QWidget):
             return axis.left() + half_step + (ply - first) * 2 * half_step
 
         points = data.history.points
-        maximum = max((abs(point.black_score.value) for point in points
-                       if isinstance(point.black_score, CentipawnScore)), default=0)
-        base_step = 10 ** max(2, int(log10(max(1, maximum))) - 1)
-        scale = max(base_step, ((maximum + base_step - 1) // base_step) * base_step)
+        if win_rate:
+            ticks_y = ("100%", "50%", "0%")
+        else:
+            maximum = max((abs(point.black_score.value) for point in points
+                           if isinstance(point.black_score, CentipawnScore)), default=0)
+            base_step = 10 ** max(2, int(log10(max(1, maximum))) - 1)
+            scale = max(base_step, ((maximum + base_step - 1) // base_step) * base_step)
+            ticks_y = tuple(str(level) if abs(level) < 10000 else f"{level:.1g}" for level in (scale, 0, -scale))
 
         boundary = data.placement_boundary
-        if boundary is not None and first <= boundary < last:
-            split = x_at(boundary + 0.5)
+        if boundary is not None and (first < boundary <= last if win_rate else first <= boundary < last):
+            split = x_at(boundary if win_rate else boundary + 0.5)
             shade = QColor(colors["white"])
             shade.setAlpha(20 if dark else 13)
             painter.fillRect(QRectF(axis.left(), axis.top(), split - axis.left(), axis.height()), shade)
@@ -138,11 +219,10 @@ class EvaluationCanvas(QWidget):
 
         painter.setPen(QPen(guide, 1))
         painter.drawRect(axis)
-        for level in (scale, 0, -scale):
-            y = axis.center().y() - level / scale * axis.height() / 2
-            if level == 0:
+        for index, value in enumerate(ticks_y):
+            y = axis.top() + index * axis.height() / 2
+            if index == 1:
                 painter.drawLine(QPointF(axis.left(), y), QPointF(axis.right(), y))
-            value = str(level) if abs(level) < 10000 else f"{level:.1g}"
             painter.setPen(text)
             painter.drawText(QRectF(0, y - font_height / 2, axis.left() - 4, font_height),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, value)
@@ -155,7 +235,11 @@ class EvaluationCanvas(QWidget):
             align = Qt.AlignmentFlag.AlignLeft if index == 0 else Qt.AlignmentFlag.AlignRight
             painter.drawText(QRectF(axis.left(), bottom, axis.width(), font_height), align, str(tick))
         painter.drawText(QRectF(axis.left(), bottom + font_height, axis.width(), font_height),
-                         Qt.AlignmentFlag.AlignHCenter, "通算手数")
+                         Qt.AlignmentFlag.AlignHCenter, "探索開始局面（確定手数）" if win_rate else "通算手数")
+
+        if win_rate:
+            self._draw_win_rates(painter, axis, x_at, data, colors, styles, text)
+            return
 
         mate_y = axis.top() - font_height - 3
         if any(isinstance(point.black_score, MateScore) for point in points):
@@ -201,6 +285,41 @@ class EvaluationCanvas(QWidget):
             painter.setPen(text)
             painter.drawText(axis, Qt.AlignmentFlag.AlignCenter, "記録された評価値なし")
 
+    def _draw_win_rates(self, painter, axis, x_at, data: WinRateGraphData, colors, styles, text) -> None:
+        if not data.history.points:
+            painter.setPen(text)
+            painter.drawText(axis, Qt.AlignmentFlag.AlignCenter, "推定勝率 —")
+            return
+        by_side = defaultdict(list)
+        for point in data.history.points:
+            value = data.perspective.probability(point)
+            location = QPointF(x_at(point.ply), axis.bottom() - value * axis.height() / 1000)
+            by_side[point.context.position.side_to_move].append((location, point))
+            self._hits.append((location, point))
+        for side, plotted in by_side.items():
+            path = QPainterPath()
+            previous = None
+            for location, point in plotted:
+                if previous is not None and point.follows(previous):
+                    path.lineTo(location)
+                else:
+                    path.moveTo(location)
+                previous = point
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(colors[side], 1.5, styles[side]))
+            painter.drawPath(path)
+            painter.setPen(QPen(colors[side], 1.3))
+            painter.setBrush(colors[side])
+            for location, point in plotted:
+                if point.wdl.is_decisive or point.wdl.experimental is not None:
+                    x, y = location.x(), location.y()
+                    painter.setBrush(Qt.BrushStyle.NoBrush if point.wdl.experimental is not None else colors[side])
+                    painter.drawPolygon(QPolygonF([QPointF(x, y - 4), QPointF(x + 4, y),
+                                                   QPointF(x, y + 4), QPointF(x - 4, y)]))
+                else:
+                    painter.setBrush(colors[side])
+                    painter.drawEllipse(location, 2.2, 2.2)
+
     @staticmethod
     def _draw_marker(painter, location, point, color, base) -> None:
         x, y = location.x(), location.y()
@@ -215,7 +334,7 @@ class EvaluationCanvas(QWidget):
             painter.drawPolygon(QPolygonF([QPointF(x, y + direction * 4), QPointF(x + 3.5, y - direction * 3),
                                            QPointF(x - 3.5, y - direction * 3)]))
 
-    def point_at(self, position: QPointF) -> EvaluationPoint | None:
+    def point_at(self, position: QPointF) -> GraphPoint | None:
         nearest, distance = None, 11.0 ** 2
         for location, point in self._hits:
             dx, dy = (position - location).toTuple()
@@ -230,9 +349,14 @@ class EvaluationCanvas(QWidget):
             if point is None:
                 QToolTip.hideText()
             else:
-                QToolTip.showText(event.globalPos(), "<p>" + escape(point_details(point)).replace("\n", "<br>") + "</p>", self)
+                self.show_point_tooltip(point, event.globalPos())
             return True
         return super().event(event)
+
+    def show_point_tooltip(self, point: GraphPoint, position) -> None:
+        perspective = self.data.perspective if isinstance(self.data, WinRateGraphData) else WinRatePerspective.BLACK
+        detail = escape(point_details(point, perspective)).replace("\n", "<br>")
+        QToolTip.showText(position, f"<p>{detail}</p>", self)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and (point := self.point_at(event.position())) is not None:
@@ -243,12 +367,16 @@ class EvaluationCanvas(QWidget):
 
 
 class EvaluationGraph(QWidget):
+    point_selected = Signal(object)
+
     def __init__(self, parent=None, *, expanded: bool = False) -> None:
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         self.canvas = EvaluationCanvas(self)
+        self.canvas.point_selected.connect(self._show_point)
+        self.selection: GraphPoint | None = None
         layout.addWidget(self.canvas, 1)
         self.range = QLabel()
         self.range.setWordWrap(True)
@@ -259,15 +387,21 @@ class EvaluationGraph(QWidget):
             self.details.setTextFormat(Qt.TextFormat.PlainText)
             self.details.setWordWrap(True)
             self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self.canvas.point_selected.connect(self._show_point)
             layout.addWidget(self.details)
 
-    def set_data(self, data: EvaluationGraphData | None) -> None:
+    def set_data(self, data: GraphData | None) -> None:
         if self.canvas.data is data:
             return
         self.canvas.set_data(data)
+        if data is None:
+            self.selection = None
         description = ""
-        if data is not None:
+        if isinstance(data, WinRateGraphData):
+            description = f"探索開始局面　通算{data.first_ply}〜{data.confirmed_plies}手確定"
+            if data.placement_boundary:
+                description += f"｜{data.placement_boundary}手確定＝配置完了・対局0手"
+            description += "｜◆ 探索判定　◇ 試験的推定"
+        elif data is not None:
             description = (f"通算 {data.first_ply}〜{data.confirmed_plies}手"
                            if data.confirmed_plies else "着手未確定")
             if data.placement_boundary:
@@ -282,14 +416,41 @@ class EvaluationGraph(QWidget):
                 description += f"\n{data.history.evicted_through_ply}手以前は保持範囲外"
             description += "\n△ 下限　▽ 上限　◆ 詰み"
         self.range.setText(description)
-        if self.details is not None and (data is None or not self._selected_is_retained(data)):
-            self._selected = None
-            self.details.setText("評価点を選ぶと、着手を選択した探索開始局面の評価を確認できます。")
+        self._refresh_selection()
 
-    def _selected_is_retained(self, data: EvaluationGraphData) -> bool:
-        selected = getattr(self, "_selected", None)
-        return selected is not None and any(point is selected for point in data.history.points)
+    def set_selection(self, point: GraphPoint | None) -> None:
+        if self.selection is not point:
+            self.selection = point
+            self._refresh_selection()
 
-    def _show_point(self, point: EvaluationPoint) -> None:
-        self._selected = point
-        self.details.setText(point_details(point))
+    def _refresh_selection(self) -> None:
+        data = self.canvas.data
+        win_rate = isinstance(data, WinRateGraphData)
+        point = None
+        if data is not None and self.selection is not None:
+            context = self.selection.context
+            point = next((candidate for candidate in data.history.points if candidate.context is context), None)
+            if point is None and (context.confirmed_plies >= data.confirmed_plies
+                                  or win_rate == isinstance(self.selection, WinRatePoint)):
+                self.selection = None
+        if self.canvas.selected_point is not point:
+            self.canvas.selected_point = point
+            self.canvas.update()
+        if self.details is None:
+            return
+        if point is not None:
+            perspective = data.perspective if win_rate else WinRatePerspective.BLACK
+            self.details.setText(point_details(point, perspective))
+        elif self.selection is not None and data is not None:
+            metric = f"{data.perspective.value}の勝率" if win_rate else "評価値"
+            self.details.setText(f"探索開始局面　{search_root_text(self.selection.context)}｜{metric}未取得")
+        else:
+            self.details.setText("勝率点を選ぶと、推定元と勝・分・敗の確率を確認できます。"
+                                 if win_rate else
+                                 "評価点を選ぶと、着手を選択した探索開始局面の評価を確認できます。")
+
+    def _show_point(self, point: GraphPoint) -> None:
+        self.set_selection(point)
+        if self.details is None:
+            self.canvas.show_point_tooltip(point, QCursor.pos())
+        self.point_selected.emit(point)

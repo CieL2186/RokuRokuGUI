@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from source.core.move import Move
+from source.engine.search_limits import SearchMode, SearchSettings
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2ReadError, Ki2SaveError, Ki2SaveErrorKind
 from source.kifu.ki2_metadata import ResaveRestriction, metadata_payload
 from source.kifu.ki2_reader import load_ki2, parse_ki2
@@ -16,7 +17,8 @@ from source.kifu.ki2_writer import (
 from source.kifu.live_record import CapturedGameRecord, CapturedPlacementRecord
 from source.kifu.model import (
     STANDARD_PLACEMENT_ORIGIN, GameRecord, InitialPosition, PlacementHistory, PlacementOnlyRecord,
-    RecordedEndReason, RecordedPlayer, RecordedResult, RecordMetadata, RecordOutcome, RecordState,
+    PlayerKind, RecordedEndReason, RecordedPhaseSearch, RecordedPlayer, RecordedResult, RecordedSearchPhases,
+    RecordMetadata, RecordOutcome, RecordState,
 )
 from source.kifu.placement_file import (
     MAX_PLACEMENT_FILE_BYTES, encode_placement_file, load_placement_file, parse_placement_file,
@@ -69,6 +71,74 @@ class PlacementFileTest(unittest.TestCase):
         self.assertEqual(first.initial_position, second.initial_position)
         self.assertEqual(first.placement, a.record.placement)
         self.assertEqual(second.placement, b.record.placement)
+
+    def test_phase_search_roundtrips_ki2_v1_v2_and_rrkifu_without_inventing_common_settings(self):
+        source = battle_capture(standard_moves(), advance=True)
+        phase_search = RecordedPhaseSearch(
+            black=RecordedSearchPhases(SearchSettings(SearchMode.NODES, 12000), SearchSettings(SearchMode.DEPTH, 4)),
+            white=RecordedSearchPhases(SearchSettings(SearchMode.MOVETIME, 200), SearchSettings(SearchMode.CLOCK)),
+            preset_id="test-preset", prescribed_opening=PlacementHistory(STANDARD_PLACEMENT_ORIGIN, standard_moves()[:4]),
+        )
+        players = {"black": RecordedPlayer(kind=PlayerKind.AI), "white": RecordedPlayer(kind=PlayerKind.AI)}
+        record = replace(source.record, **players, metadata=RecordMetadata(phase_search=phase_search))
+        self.assertNotEqual(phase_search.black, phase_search.white)
+        for version in (1, 2):
+            with self.subTest(version=version):
+                expected = replace(record, placement=None) if version == 1 else record
+                wrapped = replace(source, record=expected)
+                enriched = Ki2SavePlan(wrapped, self.root / "enriched.ki2")
+                loaded = parse_ki2(render_ki2(enriched).decode("cp932"))
+                self.assertEqual(loaded.metadata_version, version)
+                self.assertEqual(loaded.record, expected)
+                basic = Ki2SavePlan(wrapped, self.root / "basic.ki2", Ki2OutputFormat.BASIC)
+                self.assertTrue(basic.requires_new_destination)
+                self.assertIn(PLACEMENT_OMISSION, basic.omissions)
+                self.assertIn("players.black.search", basic.omissions)
+                self.assertIn("players.white.search", basic.omissions)
+                plain = parse_ki2(render_ki2(basic, approval=basic.approve_omissions()).decode("cp932"))
+                self.assertIsNone(plain.record.metadata)
+                self.assertIsNone(plain.record.black.search)
+                self.assertIsNone(plain.record.white.search)
+                self.assertEqual(plain.record.moves, expected.moves)
+
+        partial = placement_capture(standard_moves()[:2], **players, metadata=record.metadata)
+        data = encode_placement_file(partial.record)
+        self.assertEqual(json.loads(data)["version"], 2)
+        loaded = parse_placement_file(data)
+        self.assertEqual(loaded.record, partial.record)
+        self.assertEqual(loaded.position_key, partial.position_key)
+        self.assertEqual(parse_placement_file(encode_placement_file(loaded.record)).record, loaded.record)
+
+    def test_phase_search_rejects_conflicts_and_preserves_unknown_sibling_extras(self):
+        source = battle_capture(standard_moves())
+        seat = RecordedSearchPhases(SearchSettings(SearchMode.NODES, 12_000), SearchSettings(SearchMode.NODES, 50_000))
+        phase_search = RecordedPhaseSearch(black=seat, prescribed_opening=PlacementHistory(
+            STANDARD_PLACEMENT_ORIGIN, standard_moves()[:4],
+        ))
+        record = replace(source.record, black=RecordedPlayer(kind=PlayerKind.AI),
+                         metadata=RecordMetadata(phase_search=phase_search))
+        good = render_ki2(Ki2SavePlan(replace(source, record=record), self.root / "game.ki2")).decode("cp932")
+        original = next(line for line in good.splitlines() if "v=2 scope=annotations" in line)
+        for wrong in ("modes", "legacy", "prefix"):
+            payload = metadata_payload(record)
+            extra = payload["extras"]["phase_search"]
+            if wrong == "modes":
+                del extra["black"]["match"]
+            elif wrong == "legacy":
+                payload["players"]["black"]["search"] = {"mode": "nodes", "value": 12_000}
+            else:
+                prefix = extra["prescribed_opening"]["placements"]
+                prefix[:4] = prefix[2:4] + prefix[:2]
+            with self.subTest(wrong=wrong), self.assertRaises(Ki2ReadError):
+                parse_ki2(good.replace(original, metadata(payload, version=2)))
+
+        payload = metadata_payload(record)
+        payload["extras"]["future"] = {"note": "保持"}
+        line = metadata(payload, version=2)
+        loaded = parse_ki2(good.replace(original, line))
+        self.assertEqual(loaded.record.metadata.phase_search, phase_search)
+        self.assertEqual(loaded.metadata_source.text, line)
+        self.assertEqual(loaded.resave_restrictions, (ResaveRestriction.UNKNOWN_METADATA_EXTRAS,))
 
     def test_v2_refuses_placement_contradictions_noncanonical_payload_and_limits(self):
         source = battle_capture(standard_moves())

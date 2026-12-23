@@ -107,7 +107,8 @@ def _evaluation_files(directory, identity, binary_hash, defaults, cancelled) -> 
     kind, value = defaults.get("evalfile", (None, ""))
     if kind == "string" and value:
         file = directory / value
-    elif identity.name and identity.name.startswith("YaneuraOu") and "NNUE" in identity.name:
+    elif identity.name and (identity.name.startswith("YaneuraOu") and "NNUE" in identity.name
+                            or identity.name == "RokuRokuShogi WDL Experimental M5500k (Stage 3)"):
         kind, value = defaults.get("evaldir", (None, ""))
         if kind != "string" or not value:
             return None

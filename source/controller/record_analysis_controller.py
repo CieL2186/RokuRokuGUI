@@ -62,6 +62,7 @@ class RecordAnalysisController(QObject):
         self._engine: AnalysisEngine | None = None
         self._engine_profile: tuple[USIIdentity, int] | None = None
         self._engine_files: AnalysisFiles | None = None
+        self._wdl_enabled: bool | None = None
         self._engine_name = ""
         self._restored = False
         self._state = RecordAnalysisState.IDLE
@@ -106,7 +107,7 @@ class RecordAnalysisController(QObject):
     @property
     def archive_engine(self) -> RecordEngineProfile:
         identity, count = self._engine_profile or (None, None)
-        return RecordEngineProfile(self._engine_name, identity, count, self._engine_files)
+        return RecordEngineProfile(self._engine_name, identity, count, self._engine_files, self._wdl_enabled)
 
     @property
     def restored(self) -> bool:
@@ -148,6 +149,7 @@ class RecordAnalysisController(QObject):
         self._analysis = analysis
         self._engine_name = profile.executable
         self._engine_files = profile.files
+        self._wdl_enabled = profile.wdl_enabled
         if profile.identity is not None and profile.candidates is not None:
             self._engine_profile = profile.identity, profile.candidates
         self._restored = True
@@ -244,7 +246,9 @@ class RecordAnalysisController(QObject):
             self._dispatch()
         else:
             assert self._analysis is not None and self._engine is not None
-            if not self._search.open(self._engine, settings=self._analysis.settings, required_files=self._engine_files):
+            enable_wdl = self._wdl_enabled if self._wdl_enabled is not None else not self._restored
+            if not self._search.open(self._engine, settings=self._analysis.settings,
+                                     required_files=self._engine_files, enable_wdl=enable_wdl):
                 self._fail("棋譜解析エンジンを起動できませんでした。")
 
     def _dispatch(self) -> None:
@@ -256,7 +260,11 @@ class RecordAnalysisController(QObject):
         if self._engine_profile is not None and self._engine_profile != profile:
             self._fail("エンジン識別情報または有効な候補数が変わったため、解析を再開できません。")
             return
+        if self._wdl_enabled is not None and self._wdl_enabled != capabilities.wdl_enabled:
+            self._fail("保存時と同じWDLの有効化状態を確認できないため、解析を再開できません。")
+            return
         self._engine_profile = profile
+        self._wdl_enabled = capabilities.wdl_enabled
         if self._engine_files is None:
             self._engine_files = capabilities.files
         self._active_position = target.position_id
@@ -322,6 +330,7 @@ class RecordAnalysisController(QObject):
         elif self._state is RecordAnalysisState.CLOSING and not self.busy:
             self._analysis = self._engine = self._engine_profile = self._session = None
             self._engine_files = None
+            self._wdl_enabled = None
             self._engine_name = ""
             self._restored = False
             self._error = None

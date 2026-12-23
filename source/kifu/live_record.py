@@ -11,10 +11,12 @@ from source.engine.search_limits import effective_search_settings
 from source.core.position import Position, PositionKey
 from source.kifu.ki2_diagnostics import Ki2SaveError, Ki2SaveErrorKind
 from source.kifu.model import (
-    PLACEMENT_PLIES, ClockMode, ClockSampleKind, EngineIdentity, GameRecord, ImpasseScore, InitialPosition,
+    PLACEMENT_PLIES, STANDARD_PLACEMENT_ORIGIN, ClockMode, ClockSampleKind, EngineIdentity, GameRecord, ImpasseScore,
+    InitialPosition,
     PlacementHistory, PlacementMove, PlacementOnlyRecord, PlayerKind,
     RecordedAdjudication, RecordedClockSettings, RecordedClockSnapshot,
-    RecordedEndReason, RecordedEndSettings, RecordedPlayer, RecordedResult, RecordMetadata,
+    RecordedEndReason, RecordedEndSettings, RecordedPhaseSearch, RecordedPlayer, RecordedResult, RecordedSearchPhases,
+    RecordMetadata,
     RecordOutcome, RecordState, SeatTimes,
 )
 
@@ -90,12 +92,29 @@ def recorded_result(result: MatchResult | None) -> RecordedResult:
 
 def _recorded_player(
     player: AIPlayer | HumanPlayer, name: str | None, clock: MatchClock | None, match_id: int,
+    phases: RecordedSearchPhases | None,
 ) -> RecordedPlayer:
     if player.is_human:
         return RecordedPlayer(name=name, kind=PlayerKind.HUMAN)
     identity = player.identity_for_match(match_id)
     engine = EngineIdentity(identity.name, identity.author, identity.version) if identity is not None else None
-    return RecordedPlayer(name, PlayerKind.AI, engine, effective_search_settings(clock, player.search_settings))
+    ordinary = effective_search_settings(clock, player.search_settings) if phases is None else None
+    return RecordedPlayer(name, PlayerKind.AI, engine, ordinary)
+
+
+def _recorded_phase_search(match: MatchController) -> RecordedPhaseSearch | None:
+    black = getattr(match.black_player, "reference_preset", None)
+    white = getattr(match.white_player, "reference_preset", None)
+    if black is None and white is None:
+        return None
+    if black is None or white is None or black.prefix != white.prefix:
+        raise ValueError("配布プリセットの先後の条件を照合できません。")
+    return RecordedPhaseSearch(
+        black=RecordedSearchPhases(black.search_settings("配置"), black.search_settings("対局")),
+        white=RecordedSearchPhases(white.search_settings("配置"), white.search_settings("対局")),
+        preset_id="C0001",
+        prescribed_opening=PlacementHistory(STANDARD_PLACEMENT_ORIGIN, _placement_steps(black.prefix)),
+    )
 
 
 def _metadata(match: MatchController) -> RecordMetadata:
@@ -108,8 +127,9 @@ def _metadata(match: MatchController) -> RecordMetadata:
         automatic_restart=end.automatic_restart, restart_limit=end.restart_limit,
     )
     clock = match.match_clock
+    phase_search = _recorded_phase_search(match)
     if clock is None:
-        return RecordMetadata(end_settings=end_settings)
+        return RecordMetadata(end_settings=end_settings, phase_search=phase_search)
 
     mode = ClockMode(clock.time_mode)
     settings = RecordedClockSettings(
@@ -127,7 +147,8 @@ def _metadata(match: MatchController) -> RecordMetadata:
         committed=SeatTimes(remaining["black"], remaining["white"]) if mode is not ClockMode.NONE else None,
         visible_side=visible_side if visible is not None else None, visible_remaining_ms=visible,
     )
-    return RecordMetadata(clock_settings=settings, clock_snapshot=snapshot, end_settings=end_settings)
+    return RecordMetadata(clock_settings=settings, clock_snapshot=snapshot, end_settings=end_settings,
+                          phase_search=phase_search)
 
 
 def capture_live_record(
@@ -145,11 +166,15 @@ def capture_live_record(
     try:
         origin_id = match.placement_origin_id if include_placement else None
         placement = _placement_history(position, origin_id, start.history_boundary) if origin_id is not None else None
+        metadata = _metadata(match)
+        phases = metadata.phase_search
         record = GameRecord(
             start.initial_position(), position.move_history[start.history_boundary:],
-            black=_recorded_player(match.black_player, black_name, match.match_clock, match.match_id),
-            white=_recorded_player(match.white_player, white_name, match.match_clock, match.match_id),
-            started_at=match.started_at, result=recorded_result(match.result), metadata=_metadata(match),
+            black=_recorded_player(match.black_player, black_name, match.match_clock, match.match_id,
+                                   phases.black if phases else None),
+            white=_recorded_player(match.white_player, white_name, match.match_clock, match.match_id,
+                                   phases.white if phases else None),
+            started_at=match.started_at, result=recorded_result(match.result), metadata=metadata,
             placement=placement,
         )
         return CapturedGameRecord(record, position.repetition_key(), match.match_id, series_id)
@@ -160,15 +185,19 @@ def capture_live_record(
 def _placement_history(position: Position, origin_id: str, plies: int) -> PlacementHistory:
     if not 0 <= plies <= PLACEMENT_PLIES or plies > len(position.move_history):
         raise ValueError("配置着手の境界が不正です。")
-    moves = []
+    return PlacementHistory(origin_id, _placement_steps(position.move_history[:plies]))
+
+
+def _placement_steps(moves) -> tuple[PlacementMove, ...]:
+    steps = []
     side = "black"
-    for move in position.move_history[:plies]:
+    for move in moves:
         if (type(move) is not Move or move.from_square is not None
                 or move.promote is not False or move.drop_piece is None):
             raise ValueError("確定履歴に配置着手以外の手があります。")
-        moves.append(PlacementMove(side, move.drop_piece, move.to_square))
+        steps.append(PlacementMove(side, move.drop_piece, move.to_square))
         side = "white" if side == "black" else "black"
-    return PlacementHistory(origin_id, tuple(moves))
+    return tuple(steps)
 
 
 def capture_live_match_record(
@@ -190,13 +219,17 @@ def capture_live_match_record(
         if (restored.phase != position.phase or restored.board != position.board
                 or restored.hands != position.hands or restored.side_to_move != position.side_to_move):
             raise ValueError("配置履歴を適用した局面が取得時の局面と一致しません。")
+        metadata = _metadata(match)
+        phases = metadata.phase_search
         record = PlacementOnlyRecord(
             placement,
-            black=_recorded_player(match.black_player, black_name, match.match_clock, match.match_id),
-            white=_recorded_player(match.white_player, white_name, match.match_clock, match.match_id),
+            black=_recorded_player(match.black_player, black_name, match.match_clock, match.match_id,
+                                   phases.black if phases else None),
+            white=_recorded_player(match.white_player, white_name, match.match_clock, match.match_id,
+                                   phases.white if phases else None),
             started_at=match.started_at,
             result=RecordedResult() if match.is_unstarted else recorded_result(match.result),
-            metadata=_metadata(match),
+            metadata=metadata,
         )
         return CapturedPlacementRecord(record, position.repetition_key(), match.match_id, series_id)
     except (ValueError, TypeError, KeyError) as exc:

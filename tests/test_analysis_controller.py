@@ -23,6 +23,7 @@ HISTORY = json.loads((FIXTURE.parents[2] / "stage4-results/history.json").read_t
 MULTIPV = "name MultiPV type spin default 1 min 1 max 800"
 INFINITE = AnalysisSearchSettings(AnalysisSearchMode.INFINITE)
 DEPTH = AnalysisSearchSettings(AnalysisSearchMode.DEPTH, 2)
+ENABLE_WDL = "setoption name RokuRokuShowWDL value true"
 
 
 def target(ply):
@@ -116,6 +117,54 @@ class AnalysisControllerTest(unittest.TestCase):
         self.assertGreater(current.request.search_id, result.request.search_id)
         self.assertEqual(current.update.snapshot.candidates[0].latest_score.black_score.value, -113)
         self.assertNotIn("stop", self.commands())
+
+    def test_analysis_negotiates_wdl_alongside_multipv_and_keeps_the_valid_pv(self):
+        self.open(mode="wdl_illegal_pv")
+        self.wait_state(AnalysisState.COMPLETE)
+        self.assertTrue(self.controller.capabilities.wdl_enabled)
+        self.assertEqual(self.commands()[:4], ["usi", "setoption name MultiPV value 3", ENABLE_WDL, "isready"])
+        result = self.controller.result()
+        first, second, third = result.update.snapshot.candidates
+        self.assertIs(first.latest_wdl, first.latest_pair)
+        self.assertEqual(first.latest_wdl.info.pv, (HISTORY[0],))
+        self.assertEqual(first.latest_wdl.black_score.value, 100)
+        self.assertEqual(first.latest_wdl.black_wdl.win, 650)
+        self.assertEqual(result.update.snapshot.context.engine.generation, result.request.engine_generation)
+        self.assertIsNone(second.latest_wdl)
+        self.assertIsNone(third.latest_wdl)
+        self.assertEqual(result.update.reply.move.to_usi(), HISTORY[0])
+
+    def test_unsolicited_wdl_and_invalid_declarations_leave_evaluation_and_pv_working(self):
+        for mode in ("wdl_unsolicited", "wdl_duplicate", "wdl_wrong_default"):
+            with self.subTest(mode=mode):
+                log = self.root / (mode + ".txt")
+                self.assertTrue(self.controller.open(self.engine(mode=mode, log=log), target(0)))
+                self.wait_state(AnalysisState.COMPLETE)
+                self.assertFalse(self.controller.capabilities.wdl_enabled)
+                self.assertNotIn(ENABLE_WDL, self.commands(log))
+                first = self.controller.result().update.snapshot.candidates[0]
+                self.assertIsNone(first.latest_wdl)
+                self.assertIsNone(first.latest_pair.info.wdl)
+                self.assertEqual(first.latest_pair.black_score.value, 100)
+                self.assertEqual(first.latest_pair.info.pv, (HISTORY[0],))
+                self.cleanup_controller()
+
+    def test_retarget_ignores_wdl_emitted_while_draining_the_old_search(self):
+        self.open(mode="wdl_stop", settings=INFINITE)
+        self.wait(lambda: self.controller.result() is not None and self.controller.result().update.snapshot.candidates)
+        old = self.controller.result()
+        self.assertEqual(old.update.snapshot.candidates[0].latest_wdl.black_wdl.model_id, "calibrated.1")
+        self.controller.set_target(target(13))
+        self.assertIsNone(self.controller.result())
+        self.wait(lambda: self.controller.result() is not None and self.controller.result().update.snapshot.candidates)
+        current = self.controller.result()
+        self.assertEqual(self.commands().count("stop"), 1)
+        self.assertEqual(self.commands().count(ENABLE_WDL), 1)
+        self.assertGreater(current.request.search_id, old.request.search_id)
+        self.assertEqual(current.request.engine_generation, old.request.engine_generation)
+        self.assertEqual(current.update.snapshot.context.position, target(13).position)
+        self.assertEqual(current.update.snapshot.candidates[0].latest_pair.black_score.value, -113)
+        self.assertIsNone(current.update.snapshot.candidates[0].latest_wdl)
 
     def test_multipv_negotiation_and_single_candidate_fallback(self):
         cases = (

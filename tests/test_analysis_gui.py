@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from qt_test_support import destroy_widgets, run_events_for, wait_for_qt
+from qt_test_support import capture_wdl_screenshot, destroy_widgets, run_events_for, wait_for_qt
 from source.controller.analysis_controller import AnalysisEngine, AnalysisState
 from source.core.move import Move
 from source.engine.ai_worker import AIWorker, EngineTimeouts
@@ -377,6 +377,34 @@ class AnalysisGuiTest(unittest.TestCase):
         self.assertIn("保持上限", self.nav.diagnostic.text())
         self.window.flip_board_action.trigger()
         self.assertTrue(self.window.board_widget.is_flipped())
+
+    def test_wdl_gui_study_keeps_long_pv_and_wdl_on_the_same_row_and_root(self):
+        self.v2(at=16)
+        study = self.enter("wdl_long")
+        table = self.panel.table
+        self.wait(lambda: table.rowCount() == 3 and "保持上限" in table.item(0, 4).toolTip())
+        self.assertEqual(table.item(0, 5).text(), "64.0%")
+        self.assertEqual(table.item(0, 2).text(), "評価値未取得")
+        self.assertEqual(table.item(1, 5).text(), "—")
+        self.assertEqual(table.item(2, 5).text(), "◆ 0.0%")
+        self.assertIn("decisive-v1", table.item(2, 5).toolTip())
+        self.assertIn("引き分け確率 12.0%", table.item(0, 5).toolTip())
+        self.assertNotIn("+403 cp", self.panel.detail_text().splitlines()[0])
+        self.panel.preview_button.click()
+        self.assertEqual(len(study.preview.steps), 256)
+        self.nav.next_button.click()
+        self.assertEqual(study.preview_ply, 1)
+        self.assertEqual(table.item(0, 5).text(), "64.0%")
+        self.assertIn("起点の候補", self.panel.status.text())
+        self.assertIn("通算16手確定", self.panel.detail_text())
+        capture_wdl_screenshot(self.window, "03-study-candidates")
+        self.window.resize(830, 525)
+        self.assertTrue(self.panel.close_button.isVisible())
+        self.assertFalse(self.window.grab().isNull())
+        self.nav.return_button.click()
+        self.click_record_row(13)
+        self.wait(lambda: table.rowCount() == 3 and "通算13手確定" in table.item(0, 5).toolTip())
+        self.assertEqual(table.item(0, 5).text(), "24.0%")
 
     def test_settings_dialog_switches_modes_validates_path_and_persists_separately(self):
         profile, defaults = load_analysis_settings(self.settings)

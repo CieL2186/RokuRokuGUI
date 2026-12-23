@@ -1,5 +1,7 @@
 from collections.abc import Callable
 from math import ceil
+import os
+from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer, Qt
@@ -38,3 +40,12 @@ def destroy_widgets(*widgets: QWidget) -> None:
         QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
         if isValid(widget):
             raise AssertionError(f"{type(widget).__name__} was not destroyed")
+
+
+def capture_wdl_screenshot(widget: QWidget, name: str) -> None:
+    if (directory := os.environ.get("ROKU_WDL_SCREENSHOT_DIR")) is not None:
+        path = Path(directory) / f"{name}.png"
+        run_events_for(30)
+        pixmap = widget.grab()
+        if pixmap.isNull() or not pixmap.save(str(path)):
+            raise AssertionError(f"スクリーンショットを保存できません: {path}")

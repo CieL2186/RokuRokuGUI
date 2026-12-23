@@ -10,27 +10,30 @@ from tempfile import NamedTemporaryFile
 from threading import Event
 
 from source.engine.analysis_files import AnalysisFiles, EvaluationFiles, analysis_digest
-from source.engine.search_info import CentipawnScore, MateScore
+from source.engine.search_info import CentipawnScore, MateScore, SearchEngine
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
 from source.engine.usi_parser import (
-    BestMoveKind, MAX_PV_MOVES, MAX_SEARCH_CANDIDATES, MAX_SEARCH_INFO_BYTES, ScoreBound,
-    SearchProgress, USIIdentity, USIParser,
+    EXPERIMENTAL_MODEL_ID, EXPERIMENTAL_NODES, EXPERIMENTAL_PLACEMENT_MOVES, BestMoveKind,
+    ExperimentalWDLSource, MAX_PV_MOVES, MAX_SEARCH_CANDIDATES, MAX_SEARCH_INFO_BYTES, ScoreBound,
+    SearchProgress, USIIdentity, USIParser, WDL_MODEL_ID_PATTERN, WinDrawLoss,
 )
 from source.kifu.file_identity import OverwriteTarget, inspect_target
 from source.kifu.model import GameRecord
 from source.kifu.record_analysis import (
-    PositionAnalysis, PositionAnalysisStatus, PositionCandidate, RecordAnalysis, RecordAnalysisRange,
+    PositionAnalysis, PositionAnalysisStatus, PositionCandidate, PositionWinRate, RecordAnalysis, RecordAnalysisRange,
     RecordAnalysisScope, RecordEngineProfile,
 )
 from source.kifu.replay import PreparedReplay, ReplayCancelled, ReplaySession
 
 
 FORMAT = "roku-record-analysis"
-VERSION = 1
+VERSION = 2
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 _MAX_INTEGER = (1 << 63) - 1
 _CHUNK_BYTES = 256 * 1024
 _HASH = re.compile(r"[0-9a-f]{64}")
+_RUN_ID = re.compile(r"[0-9a-f]{32}")
+_WDL_MODEL_ID = re.compile(WDL_MODEL_ID_PATTERN)
 _PROGRESS_FIELDS = tuple(field.name for field in fields(SearchProgress))
 
 
@@ -84,15 +87,40 @@ def _progress_data(progress: SearchProgress | None) -> dict | None:
     return {key: value for key, value in asdict(progress).items() if value is not None}
 
 
-def _row_data(ply: int, result: PositionAnalysis) -> dict:
+def _candidate_data(candidate: PositionCandidate, sources: dict[str, SearchEngine],
+                    profile: RecordEngineProfile) -> dict:
+    data = {"rank": candidate.rank, "score": _score_data(candidate.score),
+            "progress": _progress_data(candidate.progress), "pv": candidate.pv,
+            "pv_truncated": candidate.pv_truncated}
+    if (estimate := candidate.win_rate) is not None:
+        engine, wdl = estimate.engine, estimate.wdl
+        if (candidate.pv is None or candidate.pv.split(" ", 1)[0] != estimate.pv_first
+                or candidate.progress.depth != estimate.depth):
+            raise ValueError("候補とWDLの読み筋または探索深さが一致しません。")
+        if (profile.wdl_enabled is not True or engine.identity != profile.identity
+                or engine.run_id is None or _RUN_ID.fullmatch(engine.run_id) is None
+                or sources.setdefault(engine.run_id, engine) != engine):
+            raise ValueError("WDLの推定元または有効化状態が不正です。")
+        data["wdl"] = {"version": wdl.version, "model_id": wdl.model_id, "phase": wdl.phase,
+                       "win": wdl.win, "draw": wdl.draw, "loss": wdl.loss,
+                       "source": engine.run_id, "kind": wdl.kind.value}
+        if wdl.experimental is not None:
+            data["wdl"]["experimental"] = asdict(wdl.experimental)
+    return data
+
+
+def _row_data(ply: int, result: PositionAnalysis, sources: dict[str, SearchEngine],
+              profile: RecordEngineProfile) -> dict:
     best = result.reply
-    return {
+    data = {
         "ply": ply, "status": result.status.value, "score": _score_data(result.score), "depth": result.depth,
         "bestmove": None if best is None else best.move.to_usi() if best.move is not None else best.kind.value,
         "score_pv_first": result.score_pv_first, "reason": result.reason, "progress": _progress_data(result.progress),
-        "candidates": [{"rank": row.rank, "score": _score_data(row.score), "progress": _progress_data(row.progress),
-                        "pv": row.pv, "pv_truncated": row.pv_truncated} for row in result.candidates],
+        "candidates": [_candidate_data(row, sources, profile) for row in result.candidates],
     }
+    if result.win_rate is not None:
+        data["wdl_rank"] = 1
+    return data
 
 
 def _no_duplicates(pairs: list) -> dict:
@@ -141,17 +169,25 @@ def _digest(value) -> str | None:
     return value
 
 
-def _decode_engine(value) -> RecordEngineProfile:
-    profile = _object(value, ("executable", "identity", "candidates", "files"))
+def _decode_identity(value) -> USIIdentity:
+    return USIIdentity(**{key: None if item is None else _string(item, 16 * 1024, allow_empty=True)
+                          for key, item in _object(value, ("name", "author", "version")).items()})
+
+
+def _decode_engine(value, *, version: int) -> RecordEngineProfile:
+    fields = ("executable", "identity", "candidates", "files")
+    profile = _object(value, fields if version == 1 else (*fields, "wdl_enabled"))
     name = _string(profile["executable"], allow_empty=True)
     identity = profile["identity"]
     count = profile["candidates"]
     if (identity is None) != (count is None):
         raise ValueError("エンジンの識別情報が不完全です。")
     if identity is not None:
-        identity = USIIdentity(**{key: _nullable_text(item, 16 * 1024)
-                                  for key, item in _object(identity, ("name", "author", "version")).items()})
+        identity = _decode_identity(identity)
         count = _int(count, 1, MAX_SEARCH_CANDIDATES)
+    wdl_enabled = profile.get("wdl_enabled")
+    if wdl_enabled is not None and (type(wdl_enabled) is not bool or identity is None):
+        raise ValueError("WDLの有効化状態が不正です。")
     files = profile["files"]
     if files is not None:
         files = _object(files, ("executable", "executable_sha256", "arguments_sha256", "options_sha256", "evaluation"))
@@ -166,7 +202,49 @@ def _decode_engine(value) -> RecordEngineProfile:
         if arguments is None or identity is None or files["executable"] != name:
             raise ValueError("エンジンファイルの識別情報が不正です。")
         files = AnalysisFiles(name, _digest(files["executable_sha256"]), arguments, _digest(files["options_sha256"]), evaluation)
-    return RecordEngineProfile(name, identity, count, files)
+    return RecordEngineProfile(name, identity, count, files, wdl_enabled)
+
+
+def _decode_wdl_sources(value, profile: RecordEngineProfile, maximum: int) -> dict[str, SearchEngine]:
+    sources = {}
+    for item in _array(value, maximum):
+        source = _object(item, ("run_id", "generation", "identity", "executable"))
+        run_id = _string(source["run_id"], 32)
+        identity = _decode_identity(source["identity"])
+        if (profile.wdl_enabled is not True or identity != profile.identity
+                or _RUN_ID.fullmatch(run_id) is None or run_id in sources):
+            raise ValueError("WDLの推定元が不正または重複しています。")
+        sources[run_id] = SearchEngine(_int(source["generation"], 1), identity,
+                                       _nullable_text(source["executable"]), run_id)
+    return sources
+
+
+def _decode_wdl(value, sources: dict[str, SearchEngine], phase: str, ply: int, rank: int, pv: str | None,
+                stats: SearchProgress) -> PositionWinRate:
+    data = _object(value, ("version", "model_id", "phase", "win", "draw", "loss", "source", "kind"),
+                   optional=("experimental",))
+    if data["version"] != "v1":
+        raise ValueError("対応していないWDLの通信版です。")
+    model_id = _string(data["model_id"], 64)
+    win, draw, loss = (_int(data[key], 0, 1000) for key in ("win", "draw", "loss"))
+    engine = sources.get(_string(data["source"], 32))
+    first = pv.split(" ", 1)[0] if pv is not None else ""
+    if (_WDL_MODEL_ID.fullmatch(model_id) is None or win + draw + loss != 1000 or data["phase"] != phase
+            or engine is None or USIParser.parse_bestmove(first).kind is BestMoveKind.INVALID):
+        raise ValueError("WDLの値、対象局面、候補または推定元が不正です。")
+    trial = None
+    if "experimental" in data:
+        source = _object(data["experimental"], ("manifest_sha256", "accuracy"))
+        manifest = _digest(source["manifest_sha256"])
+        accuracy = _string(source["accuracy"], 4000, multiline=True)
+        if (manifest is None or not accuracy.strip() or model_id != EXPERIMENTAL_MODEL_ID or phase != "placement" or rank != 1
+                or ply + 1 not in EXPERIMENTAL_PLACEMENT_MOVES or (stats.nodes or 0) < EXPERIMENTAL_NODES):
+            raise ValueError("試験的WDLの照合情報または適用局面が不正です。")
+        trial = ExperimentalWDLSource(manifest, accuracy)
+    wdl = WinDrawLoss("v1", model_id, phase, win, draw, loss, trial)
+    if data["kind"] != wdl.kind.value:
+        raise ValueError("WDLの区分が確認できません。")
+    return PositionWinRate(engine, wdl, first, stats.depth)
 
 
 def _decode_score(value):
@@ -189,8 +267,11 @@ def _decode_progress(value) -> SearchProgress | None:
                              for key, item in statistics.items()})
 
 
-def _decode_row(value, limit: int) -> tuple[int, PositionAnalysis]:
-    data = _object(value, ("ply", "status", "score", "depth", "bestmove", "score_pv_first", "reason", "progress", "candidates"))
+def _decode_row(value, limit: int, replay: PreparedReplay, sources: dict[str, SearchEngine] | None
+                ) -> tuple[int, PositionAnalysis]:
+    data = _object(value, ("ply", "status", "score", "depth", "bestmove", "score_pv_first", "reason", "progress",
+                           "candidates"), optional=("wdl_rank",) if sources is not None else ())
+    ply = _int(data["ply"], 0, replay.total_plies)
     status = PositionAnalysisStatus(data["status"])
     score = _decode_score(data["score"])
     depth = _nullable_int(data["depth"])
@@ -209,13 +290,18 @@ def _decode_row(value, limit: int) -> tuple[int, PositionAnalysis]:
     candidates = []
     last_rank = 0
     for value in _array(data["candidates"], limit):
-        row = _object(value, ("rank", "score", "progress", "pv", "pv_truncated"))
+        row = _object(value, ("rank", "score", "progress", "pv", "pv_truncated"),
+                      optional=("wdl",) if sources is not None else ())
         rank = _int(row["rank"], last_rank + 1, limit)
         stats, pv, truncated = _decode_progress(row["progress"]), _nullable_text(row["pv"], MAX_SEARCH_INFO_BYTES), row["pv_truncated"]
         if (stats is None or type(truncated) is not bool or (truncated and pv is None) or
                 (pv is not None and (len(pv.split()) > MAX_PV_MOVES or " ".join(pv.split()) != pv))):
             raise ValueError("候補手の読み筋または探索統計が不正です。")
-        candidates.append(PositionCandidate(rank, _decode_score(row["score"]), stats, pv, truncated))
+        win_rate = None
+        if "wdl" in row:
+            phase = "placement" if ReplaySession(replay, ply).phase == "配置" else "match"
+            win_rate = _decode_wdl(row["wdl"], sources, phase, ply, rank, pv, stats)
+        candidates.append(PositionCandidate(rank, _decode_score(row["score"]), stats, pv, truncated, win_rate))
         last_rank = rank
     if status in (PositionAnalysisStatus.COMPLETE, PositionAnalysisStatus.NO_SCORE):
         if ((status is PositionAnalysisStatus.COMPLETE) != (score is not None) or reply is None
@@ -224,7 +310,12 @@ def _decode_row(value, limit: int) -> tuple[int, PositionAnalysis]:
     elif (status not in (PositionAnalysisStatus.UNAVAILABLE, PositionAnalysisStatus.FAILED) or not reason or candidates
           or any(item is not None for item in (score, depth, reply, progress, first))):
         raise ValueError("探索結果のない局面の状態が不正です。")
-    return _int(data["ply"]), PositionAnalysis(status, score, depth, reply, tuple(candidates), reason, progress, first)
+    result = PositionAnalysis(status, score, depth, reply, tuple(candidates), reason, progress, first)
+    if ("wdl_rank" in data) != (result.win_rate is not None):
+        raise ValueError("局面のWDL参照が順位1の候補と一致しません。")
+    if "wdl_rank" in data:
+        _int(data["wdl_rank"], 1, 1)
+    return ply, result
 
 
 def load_record_analysis(path: Path, replay: PreparedReplay, cancelled: Event | None = None) -> RecordAnalysisArchive:
@@ -246,10 +337,12 @@ def load_record_analysis(path: Path, replay: PreparedReplay, cancelled: Event | 
         root = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates)
         if type(root) is not dict or root.get("format") != FORMAT:
             raise RecordAnalysisFileError("棋譜解析のJSONファイルではありません。")
-        if type(root.get("version")) is not int or root["version"] != VERSION:
+        version = root.get("version")
+        if type(version) is not int or version not in (1, VERSION):
             raise RecordAnalysisFileError("対応していない解析結果ファイルのバージョンです。")
         _object(root, ("format", "version", "sha256", "analysis"))
-        payload = _object(root["analysis"], ("record", "selection", "settings", "engine", "positions"))
+        fields = ("record", "selection", "settings", "engine", "positions")
+        payload = _object(root["analysis"], fields if version == 1 else (*fields, "wdl_sources"))
         source = _object(payload["record"], ("sha256", "last_ply", "placement_plies"))
         _digest(source["sha256"])
         _int(source["last_ply"])
@@ -263,12 +356,13 @@ def load_record_analysis(path: Path, replay: PreparedReplay, cancelled: Event | 
         search = _object(payload["settings"], ("mode", "value", "multipv", "response_limit_ms"))
         settings = AnalysisSearchSettings(AnalysisSearchMode(search["mode"]), _int(search["value"], 1),
                                           search["multipv"], search["response_limit_ms"])
-        profile = _decode_engine(payload["engine"])
+        profile = _decode_engine(payload["engine"], version=version)
         analysis = RecordAnalysis(replay, selection, settings)
+        sources = None if version == 1 else _decode_wdl_sources(payload["wdl_sources"], profile, len(analysis.plies))
         previous = -1
         for data in _array(payload["positions"], len(analysis.plies)):
             _check_cancel(cancelled)
-            ply, result = _decode_row(data, profile.candidates or MAX_SEARCH_CANDIDATES)
+            ply, result = _decode_row(data, profile.candidates or MAX_SEARCH_CANDIDATES, replay, sources)
             if ply <= previous or ply not in analysis.plies:
                 raise ValueError("局面番号が重複しているか範囲外です。")
             analysis.store_result(ply, result)
@@ -297,10 +391,15 @@ def save_record_analysis(
                    "selection": {"scope": analysis.selection.scope.value, "first": analysis.selection.first,
                                  "last": analysis.selection.last},
                    "settings": {**asdict(settings), "mode": settings.mode.value}, "engine": asdict(archive.engine),
-                   "positions": []}
+                   "positions": [], "wdl_sources": []}
+        sources: dict[str, SearchEngine] = {}
         for ply, result in archive.positions:
             _check_cancel(cancelled)
-            payload["positions"].append(_row_data(ply, result))
+            payload["positions"].append(_row_data(ply, result, sources, archive.engine))
+        for run_id, engine in sorted(sources.items()):
+            _check_cancel(cancelled)
+            payload["wdl_sources"].append({"run_id": run_id, "generation": engine.generation,
+                                           "identity": asdict(engine.identity), "executable": engine.executable_name})
         root = {"format": FORMAT, "version": VERSION, "sha256": analysis_digest(payload), "analysis": payload}
         size = 0
         with NamedTemporaryFile(mode="wb", dir=path.parent, prefix=".roku-analysis-", suffix=".tmp", delete=False) as stream:
@@ -324,7 +423,9 @@ def save_record_analysis(
             os.rename(temporary, path)
         else:
             os.link(temporary, path)
-    except (OSError, UnicodeError) as exc:
+    except RecordAnalysisFileError:
+        raise
+    except (OSError, ValueError) as exc:
         raise RecordAnalysisFileError(f"解析結果を保存できません。{exc}") from exc
     finally:
         if temporary is not None:

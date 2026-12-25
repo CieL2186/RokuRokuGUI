@@ -86,7 +86,8 @@ class AiMoveSettingsDialogTest(unittest.TestCase):
         self.assertEqual(combo.count(), 5)
         for text in ("手番開始", "探索が早く", "探索条件", "対局時計", "待機なし"):
             self.assertIn(text, combo.toolTip())
-        dialog._settings_scroll_area.ensureWidgetVisible(combo)
+        dialog.tabs.setCurrentWidget(dialog.details_tab)
+        dialog.details_tab.ensureWidgetVisible(combo)
         combo.setFocus()
         self.app.processEvents()
         self.assertTrue(combo.hasFocus())

@@ -178,17 +178,19 @@ class Run:
 
         def fill():
             try:
-                getattr(dialog, clock + "_radio").click()
-                dialog.lose_on_time_check.setChecked(lose)
-                dialog.time_common_check.setChecked(False)
-                dialog.byoyomi_common_check.setChecked(byoyomi[0] == byoyomi[1])
-                dialog.byoyomi_sec_spin.setValue(byoyomi[0] // 1000)
-                dialog.byoyomi_ms_spin.setValue(byoyomi[0] % 1000)
-                dialog.increment_common_check.setChecked(False)
+                time_mode = {"no_time": "none", "time_main": "main_time"}.get(clock, clock)
+                settings = {
+                    "time_mode": time_mode, "lose_on_time": lose,
+                    "main_time_common": False, "byoyomi_common": byoyomi[0] == byoyomi[1],
+                    "increment_common": False,
+                }
+                for side, minutes, byo, inc in zip(("black", "white"), main, byoyomi, increment):
+                    settings[f"{side}_main_time_min"] = minutes
+                    settings[f"{side}_byoyomi_ms"] = byo
+                    settings[f"{side}_increment_ms"] = inc
+                dialog.time_settings.load_settings(settings)
                 dialog.search_common_check.setChecked(common)
-                for side, engine, minutes, byo, inc in zip(
-                    ("black", "white"), (black, white), main, byoyomi, increment
-                ):
+                for side, engine in zip(("black", "white"), (black, white)):
                     if engine is None:
                         getattr(dialog, side + "_human_radio").click()
                     else:
@@ -203,10 +205,6 @@ class Run:
                         modes.setCurrentIndex(modes.findData(mode))
                         if mode in fields:
                             fields[mode].setText(str(engine[2]))
-                    getattr(dialog, side + "_main_min_spin").setValue(minutes)
-                    for label, value in (("byoyomi", byo), ("increment", inc)):
-                        getattr(dialog, f"{side}_{label}_sec_spin").setValue(value // 1000)
-                        getattr(dialog, f"{side}_{label}_ms_spin").setValue(value % 1000)
                 button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
                 button.click()
                 if invalid:

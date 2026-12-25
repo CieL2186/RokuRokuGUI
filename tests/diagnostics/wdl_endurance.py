@@ -174,7 +174,8 @@ class Condition:
                 dialog.experimental_wdl_check.click()
                 assert dialog.experimental_wdl_check.isChecked()
                 consent_path.append("consent-checkbox-clicked")
-            dialog.no_time_radio.setChecked(True)
+            clock = dialog.time_settings.mode_combo
+            clock.setCurrentIndex(clock.findData("none"))
             dialog.show_game_result_check.setChecked(False)
             dialog.load_ai_move_min_ms(0)
             dialog.load_autosave_settings(self.autosaves)

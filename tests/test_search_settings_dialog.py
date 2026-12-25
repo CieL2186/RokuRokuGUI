@@ -49,7 +49,8 @@ class SearchSettingsDialogTest(unittest.TestCase):
 
     def test_common_and_individual_edits_are_preserved_and_expanded(self):
         dialog = self.dialog
-        dialog.no_time_radio.setChecked(True)
+        mode = dialog.time_settings.mode_combo
+        mode.setCurrentIndex(mode.findData("none"))
         common = self.set_mode("common", SearchMode.DEPTH)[SearchMode.DEPTH]
         common.setText("7")
         settings = dialog.get_settings()
@@ -111,7 +112,8 @@ class SearchSettingsDialogTest(unittest.TestCase):
 
     def test_untimed_start_requires_fixed_settings_only_for_ai(self):
         dialog = self.dialog
-        dialog.no_time_radio.setChecked(True)
+        mode = dialog.time_settings.mode_combo
+        mode.setCurrentIndex(mode.findData("none"))
         dialog.accept()
         self.assertIn("時間制限なし", dialog.search_error_label.text())
         self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)

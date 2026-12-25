@@ -1665,14 +1665,16 @@ class MainWindow(QMainWindow):
         self._match_dialog_active = True
         self._suspend_game_result()
         self._update_match_actions()
+        dialog = self.match_setting_dialog
         try:
             preferences = self.file_actions.dialogs.settings
-            self.match_setting_dialog.load_autosave_settings(load_autosave_preferences(preferences))
-            self.match_setting_dialog.load_ai_move_min_ms(load_ai_move_min_ms(preferences))
-            self.match_setting_dialog.show_game_result_check.setChecked(load_show_game_result(preferences))
-            self.match_setting_dialog.reset_experimental_wdl()
-            if self.match_setting_dialog.exec():
-                settings = self.match_setting_dialog.get_settings()
+            dialog.load_autosave_settings(load_autosave_preferences(preferences))
+            dialog.load_ai_move_min_ms(load_ai_move_min_ms(preferences))
+            dialog.show_game_result_check.setChecked(load_show_game_result(preferences))
+            dialog.reset_experimental_wdl()
+            dialog.begin_edit()
+            if dialog.exec():
+                settings = dialog.get_settings()
                 next_autosave = settings.get("autosave", AutosaveSettings())
                 if not isinstance(next_autosave, AutosaveSettings):
                     raise ValueError("自動保存設定が不正です。")
@@ -1692,21 +1694,23 @@ class MainWindow(QMainWindow):
                         store_ai_move_min_ms(preferences, settings["ai_move_min_ms"])
                     if "show_game_result" in settings:
                         store_show_game_result(preferences, settings["show_game_result"])
-                    if self.match_setting_dialog.autosave_to_remember is not None:
-                        store_autosave_preferences(preferences, self.match_setting_dialog.autosave_to_remember)
+                    if dialog.autosave_to_remember is not None:
+                        store_autosave_preferences(preferences, dialog.autosave_to_remember)
+                    dialog.commit_edit()
 
-                manifest = self.match_setting_dialog.experimental_manifest
+                manifest = dialog.experimental_manifest
                 if manifest is None:
                     self.controller.new_game_from_settings(settings, on_accepted=accepted)
                 else:
                     self.controller.new_game_from_settings(
                         settings, on_accepted=accepted, experimental_manifest=manifest,
-                        experimental_consent=self.match_setting_dialog.experimental_wdl_check.isChecked(),
+                        experimental_consent=dialog.experimental_wdl_check.isChecked(),
                     )
         except ValueError as exc:
             self._show_replay_notice(f"対局設定を適用できませんでした。\n{exc}")
         finally:
-            self.match_setting_dialog.reset_experimental_wdl()
+            dialog.discard_edit()
+            dialog.reset_experimental_wdl()
             self._match_dialog_active = False
             self._update_match_actions()
 

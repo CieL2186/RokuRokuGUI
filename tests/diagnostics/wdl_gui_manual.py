@@ -41,7 +41,8 @@ FIXTURES = TESTS / "fixtures"
 
 def prepare_experimental_match(window: MainWindow, folder: Path, resources: ExitStack) -> None:
     dialog = window.match_setting_dialog
-    dialog.no_time_radio.setChecked(True)
+    clock = dialog.time_settings.mode_combo
+    clock.setCurrentIndex(clock.findData("none"))
     for chooser in (dialog.black_engine_combo, dialog.white_engine_combo):
         chooser.setCurrentText(sys._base_executable)
     _, modes, values = dialog._search_rows["common"]

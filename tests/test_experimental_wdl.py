@@ -465,7 +465,8 @@ class ExperimentalWDLGuiTest(unittest.TestCase):
         return tuple(self.root.glob(f"{self.log.stem}-*{self.log.suffix}"))
 
     def configure(self, dialog, manifest):
-        dialog.no_time_radio.setChecked(True)
+        clock = dialog.time_settings.mode_combo
+        clock.setCurrentIndex(clock.findData("none"))
         dialog.show_game_result_check.setChecked(False)
         dialog.ai_move_min_combo.setCurrentIndex(dialog.ai_move_min_combo.findData(0))
         for chooser in (dialog.black_engine_combo, dialog.white_engine_combo):

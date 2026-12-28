@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import dialog_spacing, typography
 from source.controller.analysis_controller import AnalysisEngine
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings, SEARCH_VALUE_LIMITS, SearchMode
 from source.engine.usi_parser import MAX_SEARCH_CANDIDATES
@@ -51,10 +52,15 @@ class AnalysisSettingsDialog(QDialog):
         self.selection: tuple[AnalysisEngine, AnalysisSearchSettings] | None = None
 
         layout = QVBoxLayout(self)
+        dialog_spacing(layout)
         form = self.form = QFormLayout()
+        form.setSpacing(8)
         layout.addLayout(form)
         self.engine_path = QLineEdit(engine.path, self)
         self.engine_path.setPlaceholderText("66将棋対応のUSI実行ファイル")
+        self.engine_path.setToolTip(engine.path)
+        self.engine_path.textChanged.connect(self.engine_path.setToolTip)
+        self.engine_path.setAccessibleName("エンジンの実行ファイル")
         browse = QPushButton("参照…", self)
         browse.clicked.connect(self._choose_engine)
         path_row = QHBoxLayout()
@@ -115,7 +121,9 @@ class AnalysisSettingsDialog(QDialog):
     def _apply(self) -> None:
         path = self.engine_path.text().strip()
         if not path or not Path(path).is_file():
-            self.message.setText("検討エンジンの実行ファイルを選んでください。")
+            self.message.setText("入力エラー　エンジンの実行ファイルを選んでください。")
+            typography(self.message, bold=True)
+            self.engine_path.setFocus()
             return
         engine = self._original_engine if path == self._original_engine.path else AnalysisEngine(str(Path(path).absolute()))
         value = None if self._mode is AnalysisSearchMode.INFINITE else self.value.value()

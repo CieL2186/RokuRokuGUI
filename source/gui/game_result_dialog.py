@@ -1,9 +1,10 @@
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QTextOption
+
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
+from source.gui.ui_style import dialog_spacing, readout, typography
 from source.controller.game_result import GameResult
 from source.controller.match_controller import EndReason, MatchOutcome
 
@@ -49,20 +50,16 @@ class GameResultDialog(QDialog):
         self.result_key: tuple[int, int] | None = None
 
         layout = QVBoxLayout(self)
+        dialog_spacing(layout)
         self.outcome_label = QLabel(self)
         self.outcome_label.setTextFormat(Qt.TextFormat.PlainText)
         self.outcome_label.setWordWrap(True)
-        font = QFont(self.outcome_label.font())
-        font.setPointSize(17)
-        font.setBold(True)
-        self.outcome_label.setFont(font)
+        typography(self.outcome_label, 18, bold=True)
         layout.addWidget(self.outcome_label)
 
         self.details = QPlainTextEdit(self)
-        self.details.setReadOnly(True)
+        readout(self.details)
         self.details.setFrameShape(QFrame.Shape.NoFrame)
-        self.details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.details.setTabChangesFocus(True)
         self.details.setAccessibleName("対局結果の詳細")
         layout.addWidget(self.details, stretch=1)
 

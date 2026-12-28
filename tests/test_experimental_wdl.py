@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 from experimental_wdl_support import mock_experimental_manifest
 from fixtures.experimental_wdl_engine import ALLOW, MODEL_ID, SHOW
-from qt_test_support import destroy_widgets, wait_for_qt
+from qt_test_support import destroy_widgets, show_before_engine_start, wait_for_qt
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.game_controller import AIPlayer
 from source.controller.match_controller import EndReason, GameState, MatchController
@@ -205,7 +205,7 @@ class ExperimentalWDLGuiTest(unittest.TestCase):
         self.app.setPalette(analysis_palette(os.environ.get("ROKU_ANALYSIS_TEST_THEME") == "dark"))
         self.window = MainWindow(kifu_settings=QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat))
         self.window.resize(1100, 750)
-        self.window.show()
+        show_before_engine_start(self.window)
         self.game = self.window.controller
         self.panel = self.window.search_panel
         self.white_mode = None

@@ -22,7 +22,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from source.controller.match_controller import GameState
-from source.engine.ai_worker import AIWorker
+from source.engine.match_transport import MatchTransport
 from source.engine.experimental_wdl import load_experimental_manifest
 from source.engine.search_limits import SearchMode, SearchSettings
 from source.gui.main_window import MainWindow
@@ -166,15 +166,12 @@ def run(window, engine, manifest, output, consent, *, capture=False, full=False)
     panel = window.search_panel
     engines = []
     trace = []
-    original_send, original_receive = AIWorker._send, AIWorker._on_stdout
+    original_wire = MatchTransport._wire
 
-    def send(worker, line, **kwargs):
-        trace.append((perf_counter(), worker.side, worker._process.process_id, ">", line))
-        return original_send(worker, line, **kwargs)
-
-    def receive(worker, line):
-        trace.append((perf_counter(), worker.side, worker._process.process_id, "<", line))
-        return original_receive(worker, line)
+    def wire(transport, direction, line, clock_ns):
+        if direction in ("<", ">"):
+            trace.append((clock_ns / 1e9, transport.side, transport.process_id, direction, line))
+        original_wire(transport, direction, line, clock_ns)
 
     memory = []
     timer = QTimer(window, interval=20)
@@ -198,7 +195,7 @@ def run(window, engine, manifest, output, consent, *, capture=False, full=False)
         "black_search_settings": SearchSettings(SearchMode.DEPTH, 3),
         "white_search_settings": SearchSettings(SearchMode.DEPTH, 3),
     }
-    with patch.object(AIWorker, "_send", send), patch.object(AIWorker, "_on_stdout", receive):
+    with patch.object(MatchTransport, "_wire", wire):
         timer.start()
         try:
             game.new_game_from_settings(settings, experimental_manifest=manifest, experimental_consent=consent)

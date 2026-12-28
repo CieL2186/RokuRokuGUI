@@ -130,6 +130,7 @@ class MatchController:
         now: Callable[[], float] | None = None,
         schedule_ai_move: Callable[[int, Callable[[], None]], Callable[[], None]] | None = None,
         on_ai_log: Callable[[SearchRequest, LogKind, Move | str], None] | None = None,
+        pending_elapsed_ms: Callable[[SearchRequest], int | None] | None = None,
     ) -> None:
         self.position = Position()
         self.state = GameState.READY
@@ -154,6 +155,7 @@ class MatchController:
         self._now = now or time.perf_counter
         self._schedule_ai_move = schedule_ai_move
         self._on_ai_log = on_ai_log
+        self._pending_elapsed_ms = pending_elapsed_ms
         self._ai_move_min_ms = 0
         self._ai_move_due_at: float | None = None
         self._pending_ai_move: PendingAiMove | None = None
@@ -902,7 +904,10 @@ class MatchController:
         if self.state not in (GameState.WAIT_HUMAN, GameState.WAIT_AI) or self.match_clock is None:
             return False
 
-        if not self.match_clock.is_current_turn_timeout():
+        elapsed = None
+        if self._active_search is not None and self._pending_elapsed_ms is not None:
+            elapsed = self._pending_elapsed_ms(self._active_search)
+        if not self.match_clock.is_current_turn_timeout(elapsed_ms=elapsed):
             return False
 
         self._finish_timeout(self.match_clock.current_side or self.current_side())

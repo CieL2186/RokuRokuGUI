@@ -136,7 +136,7 @@ class MatchSearchInfoTest(unittest.TestCase):
         self.assertIsNone(self.match._cancel_ai_move_timer)
         self.assertFalse(self.window.clock_timer.isActive())
         for player in self.players:
-            self.assertIsNone(player._thread)
+            self.assertFalse(player.is_busy)
             self.assertIsNone(player._worker)
         destroy_widgets(self.window, self.debug)
 

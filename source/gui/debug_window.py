@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import dialog_spacing, typography
 from source.debug_log import (
     PAUSE_EVENT_LABELS, PHASE_LABELS, DebugLogBook, DebugLogInbox, DebugLogLimits, LogContext, LogEntry, LogKind,
     LogLoss, LogSeat, SearchLog, TurnKey, TurnLogState,
@@ -173,6 +174,9 @@ class DebugWindow(QWidget):
         actions.addWidget(self.settings_button)
         actions.addWidget(self.save_button)
         layout = QVBoxLayout(self)
+        dialog_spacing(layout)
+        typography(self.log_status, 13)
+        typography(self.output_status, 13)
         layout.addLayout(display)
         layout.addLayout(navigation)
         layout.addWidget(self.splitter, 1)

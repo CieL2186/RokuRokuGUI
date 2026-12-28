@@ -7,15 +7,17 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QProcess, QSettings, QTimer
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer, GameController
 from source.controller.match_clock import MatchClock
 from source.controller.match_controller import EndReason, GameState, MatchController, SearchRequest, SearchStop
+from source.engine.match_transport import MatchTransport
 from source.engine.ai_worker import AIWorker, EngineSearch, EngineState
 from source.engine.search_limits import SearchMode, SearchSettings
-from source.engine.usi_process import USIProcess
+from source.engine.usi_transport import State
+from transport_fixture import ControlledEngine
 from source.gui.main_window import MainWindow
 from test_engine_communication import FIXTURE, PYTHON
 from test_match_search import FIRST_MOVE, Player
@@ -23,32 +25,30 @@ from test_match_search import FIRST_MOVE, Player
 
 class WorkerPauseTest(unittest.TestCase):
     def setUp(self):
-        self.worker = AIWorker("black", "fixture")
-        self.worker.state = EngineState.READY
-        self.worker._deadline = Mock(spec=QTimer)
-        self.worker._process = Mock(spec=USIProcess, is_running=True)
-        self.worker._process.send_line.return_value = True
+        self.now = Mock(return_value=0)
+        self.engine = ControlledEngine(self.now)
+        self.worker = self.engine.worker
         self.search = EngineSearch(SearchRequest(1, 1, "black"), "position startpos", cancellation=Event())
         self.stop = SearchStop(self.search.request, 1)
         self.acks, self.moves, self.errors = Mock(), Mock(), Mock()
         self.worker.pause_completed.connect(self.acks)
         self.worker.move_ready.connect(self.moves)
         self.worker.error.connect(self.errors)
-        self.now = Mock(return_value=0)
-        clock = patch("source.engine.ai_worker.monotonic_ns", self.now)
+        clock = patch("source.engine.usi_transport.monotonic_ns", self.now)
         clock.start()
         self.addCleanup(clock.stop)
 
     def commands(self):
-        return [call.args[0] for call in self.worker._process.send_line.call_args_list]
+        return self.engine.sent
 
     def cancel(self):
         self.search.cancellation.set()
         self.worker.pause_search(self.stop)
+        self.engine.drain()
 
     def test_cancelled_before_worker_handles_the_search(self):
         self.search.cancellation.set()
-        self.worker.search(self.search)
+        self.engine.search(self.search)
         self.worker.pause_search(self.stop)
         self.worker.pause_search(self.stop)
         self.assertEqual(self.commands(), [])
@@ -63,10 +63,10 @@ class WorkerPauseTest(unittest.TestCase):
                 stop = SearchStop(search.request, search.request.search_id)
                 self.acks.reset_mock()
                 self.moves.reset_mock()
-                self.worker.search(search)
+                self.engine.search(search)
                 if cancelled_before_reply:
                     search.cancellation.set()
-                self.worker._on_stdout("bestmove K*6f")
+                self.engine.receive("bestmove K*6f")
                 self.assertIs(self.worker.state, EngineState.READY)
                 self.worker.pause_search(stop)
                 self.acks.assert_called_once_with(stop)
@@ -78,16 +78,16 @@ class WorkerPauseTest(unittest.TestCase):
         self.errors.assert_not_called()
 
     def test_stop_matches_the_request_and_discards_a_duplicate_reply(self):
-        self.worker.search(self.search)
+        self.engine.search(self.search)
         self.worker.pause_search(replace(self.stop, request=SearchRequest(2, 1, "black")))
         self.assertIs(self.worker.state, EngineState.SEARCHING)
         self.cancel()
         self.worker.pause_search(self.stop)
-        self.worker._on_stdout("readyok")
+        self.engine.receive("readyok")
         self.assertIs(self.worker.state, EngineState.STOPPING)
         self.acks.assert_not_called()
-        self.worker._on_stdout("bestmove resign")
-        self.worker._on_stdout("bestmove K*6f")
+        self.engine.receive("bestmove resign")
+        self.engine.receive("bestmove K*6f")
         self.worker.pause_search(self.stop)
         self.assertEqual(self.commands(), ["position startpos", "go depth 1", "stop"])
         self.acks.assert_called_once_with(self.stop)
@@ -95,33 +95,33 @@ class WorkerPauseTest(unittest.TestCase):
         self.errors.assert_not_called()
 
     def test_stop_reply_at_deadline_fails_and_never_acknowledges_ready(self):
-        self.worker.search(self.search)
+        self.engine.search(self.search)
         self.cancel()
         self.now.return_value = self.worker.timeouts.stop_ms * 1_000_000
-        self.worker._on_stdout("bestmove K*6f")
-        self.worker._on_stdout("bestmove K*6f")
-        self.assertIs(self.worker.state, EngineState.QUITTING)
+        self.engine.receive("bestmove K*6f")
+        self.engine.receive("bestmove K*6f")
+        self.assertIs(self.engine.transport.state, State.QUITTING)
         self.assertEqual(self.commands()[-2:], ["stop", "quit"])
         self.errors.assert_called_once_with(self.search.request, "USI 応答期限切れ: STOPPING")
         self.acks.assert_not_called()
         self.moves.assert_not_called()
 
     def test_stop_write_failure_reports_the_current_search_and_quits(self):
-        self.worker._process.send_line.side_effect = lambda command: command != "stop"
-        self.worker.search(self.search)
+        self.engine.write.side_effect = lambda command: command != "stop"
+        self.engine.search(self.search)
         self.cancel()
-        self.assertIs(self.worker.state, EngineState.QUITTING)
+        self.assertIs(self.engine.transport.state, State.QUITTING)
         self.assertEqual(self.commands()[-2:], ["stop", "quit"])
         self.errors.assert_called_once()
         self.assertEqual(self.errors.call_args.args[0], self.search.request)
         self.acks.assert_not_called()
 
     def test_reply_flushed_at_process_exit_cannot_acknowledge_a_reusable_worker(self):
-        self.worker.search(self.search)
+        self.engine.search(self.search)
         self.cancel()
-        self.worker._process.is_running = False
-        self.worker._on_stdout("bestmove K*6f")
-        self.worker._on_process_finished(7, QProcess.ExitStatus.CrashExit)
+        self.engine.transport._io_failure(BrokenPipeError("child exited"))
+        self.engine.receive("bestmove K*6f")
+        self.engine.finish(7)
         self.assertIs(self.worker.state, EngineState.FINISHED)
         self.acks.assert_not_called()
         self.moves.assert_not_called()
@@ -129,15 +129,15 @@ class WorkerPauseTest(unittest.TestCase):
 
     def test_queued_old_search_timeout_uses_the_current_stop_deadline(self):
         search = replace(self.search, response_timeout_ms=10)
-        self.worker.search(search)
+        self.engine.search(search)
         search.cancellation.set()
         self.now.return_value = 10_000_000
-        self.worker._on_timeout()
-        self.assertIs(self.worker.state, EngineState.STOPPING)
+        self.engine.tick()
+        self.assertIs(self.engine.transport.state, State.STOPPING)
         self.worker.pause_search(self.stop)
-        self.worker._on_timeout()
+        self.engine.tick()
         self.errors.assert_not_called()
-        self.worker._on_stdout("bestmove K*6f")
+        self.engine.receive("bestmove K*6f")
         self.acks.assert_called_once_with(self.stop)
         self.assertEqual(self.commands().count("stop"), 1)
 
@@ -226,7 +226,7 @@ class EnginePauseIntegrationTest(unittest.TestCase):
         controller, logs = self.start("hold", white_ai=True)
         match = controller.match_controller
         player = controller.black_player
-        thread = player._thread
+        thread = player._worker._transport
         self.wait_until(lambda: any(line.startswith("[black] < info string searching") for line in logs))
         self.assertTrue(controller.pause_match())
         self.assertFalse(controller.resume_match())
@@ -241,23 +241,23 @@ class EnginePauseIntegrationTest(unittest.TestCase):
         searching = [line for line in logs if line.startswith("[black] < info string searching")]
         self.assertEqual(len(searching), 2)
         self.assertEqual(len({line.rsplit("pid=", 1)[1] for line in searching}), 1)
-        self.assertIs(player._thread, thread)
+        self.assertIs(player._worker._transport, thread)
         self.assertEqual(logs.count("[black] > isready"), 1)
         self.assertEqual(logs.count("[black] > usinewgame"), 1)
         self.assertEqual(logs.count("[black] > quit"), 0)
 
     def test_pause_between_position_and_go_suppresses_the_outstanding_go(self):
         entered, release = Event(), Event()
-        send = AIWorker._send
+        send = MatchTransport._send
 
-        def gated_send(worker, command, **kwargs):
-            sent = send(worker, command, **kwargs)
+        def gated_send(worker, stream, command):
+            sent = send(worker, stream, command)
             if command.startswith("position ") and not entered.is_set():
                 entered.set()
                 release.wait(4)
             return sent
 
-        with patch.object(AIWorker, "_send", gated_send):
+        with patch.object(MatchTransport, "_send", gated_send):
             controller, logs = self.start("normal")
             try:
                 self.wait_until(entered.is_set)
@@ -272,15 +272,15 @@ class EnginePauseIntegrationTest(unittest.TestCase):
 
     def test_pause_racing_the_final_go_write_recovers_that_search_before_restart(self):
         entered, release = Event(), Event()
-        send = AIWorker._send
+        send = MatchTransport._send
 
-        def gated_go(worker, command, **kwargs):
+        def gated_go(worker, stream, command):
             if command.startswith("go ") and not entered.is_set():
                 entered.set()
                 release.wait(4)
-            return send(worker, command, **kwargs)
+            return send(worker, stream, command)
 
-        with patch.object(AIWorker, "_send", gated_go):
+        with patch.object(MatchTransport, "_send", gated_go):
             controller, logs = self.start("hold")
             try:
                 self.wait_until(entered.is_set)

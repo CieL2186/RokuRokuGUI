@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication
 from source.controller.game_controller import AIPlayer
 from source.core.position import Position
 from source.engine.ai_worker import AIWorker
+from source.engine.match_transport import MatchTransport
 from source.engine.usi_parser import move_from_usi
 from source.gui.main_window import MainWindow
 
@@ -66,7 +67,7 @@ def run(args, stream):
     move_played = match.on_move_played
     status_changed = match.on_status_changed
     start_turn = AIPlayer.start_turn
-    start_engine = AIWorker._on_started
+    original_wire = MatchTransport._wire
     initialize_worker = AIWorker.__init__
     log = AIWorker._log
     seed = json.loads(args.history.read_text(encoding="utf-8"))[:args.seed_plies] if args.history else []
@@ -92,14 +93,14 @@ def run(args, stream):
             kwargs["arguments"] = fixture_args
         initialize_worker(worker, *values, **kwargs)
 
-    @wraps(start_engine)
-    def capture_pid(worker):
-        pid = worker._process.process_id
-        sample = process_memory(pid)
-        if sample is not None:
-            pids[pid] = (worker.side, sample["created_100ns"])
-        current_pids[worker.side] = pid
-        start_engine(worker)
+    def capture_pid(transport, direction, line, stamp):
+        if direction == ">" and line == "usi":
+            pid = transport.process_id
+            sample = process_memory(pid)
+            if sample is not None:
+                pids[pid] = (transport.side, sample["created_100ns"])
+            current_pids[transport.side] = pid
+        original_wire(transport, direction, line, stamp)
 
     @wraps(log)
     def count_commands(worker, line):
@@ -169,7 +170,7 @@ def run(args, stream):
         record(event, match=match_count, plies=len(match.position.get_move_history()),
                total_moves=total_moves, repeated_plays=repetitions,
                gui=process_memory(os.getpid()), gui_os_threads=counts.get(os.getpid()) if counts else None,
-               qt_ai_threads=sum(player.is_busy for player in controller._engines.values()),
+               active_engines=sum(player.is_busy for player in controller._engines.values()),
                engine_processes=sum(data["memory"] is not None for data in engines.values()), engines=engines,
                log_lines=window.debug_window.log_edit.document().blockCount(),
                heartbeat_samples=len(pulse_late), heartbeat_max_extra_ms=max(pulse_late, default=0))
@@ -208,7 +209,7 @@ def run(args, stream):
            turn_delay_ms=args.turn_delay_ms, debug_log=args.debug_log, seed=seed, cycle=args.cycle)
     with patch.object(builtins, "print", quiet_board), patch.object(AIPlayer, "start_turn", schedule_turn), \
             patch.object(AIWorker, "__init__", set_worker_arguments), \
-            patch.object(AIWorker, "_on_started", capture_pid), patch.object(AIWorker, "_log", count_commands):
+            patch.object(MatchTransport, "_wire", capture_pid), patch.object(AIWorker, "_log", count_commands):
         window.show()
         start_match()
         match.on_game_over = record_end
@@ -218,7 +219,7 @@ def run(args, stream):
     survivors = {pid: side for pid, (side, creation) in pids.items() if same_process(pid, creation) is not None}
     snapshot("closed")
     record("complete", total_moves=total_moves, matches=match_count, longest_match_s=longest,
-           survivor_pids=survivors, qt_ai_threads=len(controller._engines), switched=finishing,
+           survivor_pids=survivors, active_engines=len(controller._engines), switched=finishing,
            failures=failures,
            initialization=[(*key, count) for key, count in sorted(starts.items())])
     return int(not finishing or timer.isActive() or bool(survivors or controller._engines or failures))

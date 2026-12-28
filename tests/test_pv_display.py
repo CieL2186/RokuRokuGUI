@@ -1,9 +1,13 @@
 import json
+from dataclasses import replace
 from pathlib import Path
+from threading import Event
 import unittest
+from unittest.mock import Mock
 
 from source.engine.search_info import SearchContext, SearchEngine, SearchPosition
 from source.engine.usi_parser import USIIdentity, move_from_usi
+from source.gui.pv_conversion import PVConversion, PVRequest
 from source.kifu.pv import format_principal_variation
 from source.core.position import Position
 from test_repetition import position_for
@@ -20,6 +24,24 @@ class PVDisplayTest(unittest.TestCase):
         for token in moves[:10]:
             self.assertTrue(position.do_move(move_from_usi(token)))
         return position
+
+    def test_identical_pvs_share_notation_only_within_one_conversion(self):
+        formatter = Mock(wraps=format_principal_variation)
+        conversion = PVConversion("test-pv", formatter)
+        self.addCleanup(conversion.shutdown)
+        context = self.context(self.placement_root(), phase_ply=11)
+        request = PVRequest(context, ("B*6f",), False)
+        requests = {1: request, 2: replace(request), 3: replace(request, truncated=True),
+                    4: replace(request, context=replace(context, search_id=2))}
+        results = conversion._convert(requests, Event())
+        self.assertEqual(set(results), set(requests))
+        self.assertEqual(formatter.call_count, 3)
+        self.assertEqual(results[1], results[2])
+        self.assertIsNone(results[1].diagnostic)
+        self.assertIn("保持上限", results[3].diagnostic)
+        self.assertEqual(results[4], results[1])
+        conversion._convert({1: request}, Event())
+        self.assertEqual(formatter.call_count, 4)
 
     def test_captured_real_pv_crosses_from_placement_into_battle(self):
         position = self.placement_root()

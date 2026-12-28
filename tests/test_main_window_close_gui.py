@@ -69,13 +69,13 @@ class MainWindowCloseGuiTest(unittest.TestCase):
         if self.game._ai_move_timer is not None:
             timers.append(self.game._ai_move_timer)
         for controller in (window.analysis_controller, self.batch._search):
-            timers.extend((controller._debounce, controller._reaper))
+            timers.append(controller._debounce)
         if window._record_analysis_panel is not None:
             panel = window.record_analysis_panel
             timers.append(panel._pv_timer)
             self.assertFalse(panel.busy)
         self.assertFalse(any(timer.isActive() for timer in timers))
-        worker_prefixes = ("ki2-", "record-analysis", "pv-", "analysis-pv-", "debug-log-save")
+        worker_prefixes = ("ki2-", "record-analysis", "pv-", "analysis-pv-", "debug-log-save", "usi-")
         self.wait(lambda: not any(t not in self.initial_threads and t.name.startswith(worker_prefixes)
                                   for t in running_threads()))
         self.assertFalse(list(self.root.rglob("*.tmp")))

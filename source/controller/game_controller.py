@@ -5,7 +5,6 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
-from itertools import count
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -25,6 +24,7 @@ from source.controller.match_search_info import EvaluationHistory, MatchSearchSn
 from source.controller.rematch import FinishedMatch, RematchRequest, freeze_settings, swap_player_settings
 from source.debug_log import PAUSE_EVENT_LABELS, DebugLogInbox, LogContext, LogEngine, LogKind, LogSeat
 from source.engine.ai_worker import AIWorker, EngineSearch
+from source.engine.usi_transport import SearchKey, new_generation
 from source.engine.experimental_wdl import (
     EXPERIMENTAL_CONDITIONS, REFERENCE_CONDITIONS, ExperimentalWDLCheck, ExperimentalWDLManifest, ReferenceWDLPreset,
 )
@@ -119,6 +119,7 @@ class GameController:
             on_game_over=self._on_game_over,
             on_end_committed=self._on_end_committed,
             schedule_ai_move=self._schedule_ai_move,
+            pending_elapsed_ms=self._pending_elapsed_ms,
             on_ai_log=self._record_ai_event if debug_log is not None else None,
         )
 
@@ -846,10 +847,10 @@ class GameController:
 
         player.cancel_promotion_choice()
 
-    def _undo_transition_in_progress(self) -> bool:
+    def _undo_transition_in_progress(self, *, for_display: bool = False) -> bool:
         match = self.match_controller
         return (self._replay_active or self._closing or self._after_reap is not None
-                or self._switching_match or match.capture_busy or match.state == GameState.PREPARING
+                or self._switching_match or (match.capture_busy and not for_display) or match.state == GameState.PREPARING
                 or match.is_paused)
 
     def terminal_undo_unavailable(self) -> str | None:
@@ -858,6 +859,18 @@ class GameController:
         if len(self.position.move_history) < self._undo_plies():
             return "戻せる自分の手がまだありません。" if self._is_human_vs_ai() else "これ以上戻せません。"
         return None
+
+    def can_undo(self) -> bool:
+        """Mirror the input guards without clearing the current selection."""
+        match = self.match_controller
+        # The status callback also runs inside the commit of the just-played move.
+        return (not self._undo_transition_in_progress(for_display=True)
+                and match.state not in (GameState.WAIT_AI, GameState.WAIT_AI_MOVE)
+                and len(self.position.move_history) >= self._undo_plies())
+
+    @property
+    def undo_plies(self) -> int:
+        return self._undo_plies()
 
     def undo_move(self) -> None:
         if self._undo_transition_in_progress():
@@ -1031,6 +1044,10 @@ class GameController:
     def is_ended(self) -> bool:
         return self.match_controller.is_ended()
     
+    def _pending_elapsed_ms(self, request: SearchRequest) -> int | None:
+        player = self._engines.get(request.side)
+        return player.pending_elapsed_ms(request) if player is not None else None
+
     def check_timeout(self) -> bool:
         if self._replay_active:
             return False
@@ -1337,7 +1354,6 @@ class HumanPlayer:
         self.game_controller._set_status("持ち駒の選択を解除しました。")
 
 class AIPlayer(QObject):
-    _engine_generations = count(1)
     idle = Signal(object)
     ready = Signal(object)
     failed = Signal(object, object, str)
@@ -1368,9 +1384,7 @@ class AIPlayer(QObject):
         self._executable_name = Path(engine_path).name
         self.match_controller: MatchController | None = None
 
-        self._thread: QThread | None = None
         self._worker: AIWorker | None = None
-        self._reaper: QTimer | None = None
         # キュー済みの探索も、終了依頼を受けた時点から抑止する。
         self._closing = Event()
         self._submitted_search: tuple[SearchRequest, Event] | None = None
@@ -1382,7 +1396,7 @@ class AIPlayer(QObject):
 
     @property
     def is_busy(self) -> bool:
-        return self._thread is not None
+        return self._worker is not None
 
     @property
     def is_human(self) -> bool:
@@ -1469,7 +1483,7 @@ class AIPlayer(QObject):
         match = self.match_controller
         self.engine_match_id = match.match_id if match is not None else None
         self._engine_identity = None
-        self._engine_generation = next(self._engine_generations)
+        self._engine_generation = new_generation()
         self._engine_run_id = uuid4().hex
         if self._engine_context is not None:
             self._engine_context = replace(
@@ -1488,7 +1502,6 @@ class AIPlayer(QObject):
                 self._on_debug_log(f"[{self.side}] 探索設定: {description}")
             if self._debug_inbox is not None:
                 self._debug_inbox.post(LogKind.ENGINE, f"探索設定: {description}", self._engine_context)
-        self._thread = QThread(self)
         trial = {} if experimental_check is None else {"experimental_check": experimental_check}
         self._worker = AIWorker(
             side=self.side,
@@ -1498,9 +1511,6 @@ class AIPlayer(QObject):
         )
         if self._debug_inbox is not None:
             self._worker.set_debug_log(self._debug_inbox, self._engine_context, legacy=legacy)
-        self._worker.moveToThread(self._thread)
-
-        self._thread.started.connect(self._worker.start)
         self._search_requested.connect(self._worker.search)
         self._pause_requested.connect(self._worker.pause_search)
         self._shutdown_requested.connect(self._worker.shutdown)
@@ -1515,16 +1525,8 @@ class AIPlayer(QObject):
         self._worker.error.connect(self._on_error)
         self._worker.search_rejected.connect(self._on_error)
 
-        self._worker.finished.connect(self._thread.quit)
-
-        self._thread.finished.connect(self._worker.deleteLater)
-        self._reaper = QTimer(self)
-        self._reaper.setSingleShot(True)
-        self._reaper.setInterval(1)
-        self._reaper.timeout.connect(self._reap_thread)
-        self._thread.finished.connect(self._reaper.start)
-
-        self._thread.start()
+        self._worker.finished.connect(self._engine_finished)
+        self._worker.start_match(self._engine_generation)
 
     def shutdown(self, winner: str | None = None) -> None:
         if self._closing.is_set():
@@ -1536,25 +1538,12 @@ class AIPlayer(QObject):
         self._shutdown_requested.emit(outcome)
 
     @Slot()
-    def _reap_thread(self) -> None:
-        if self._thread is not None and self._reaper is not None:
-            self._finish_thread(self._thread, self._reaper)
-
-    def _finish_thread(self, thread: QThread, reaper: QTimer) -> None:
-        if self._thread is not thread:
-            reaper.deleteLater()
+    def _engine_finished(self) -> None:
+        worker = self.sender()
+        if worker is not self._worker:
             return
-
-        # finished の通知後も、ワーカー側で deleteLater の処理が続く。
-        if not thread.wait(0):
-            reaper.start()
-            return
-
-        reaper.deleteLater()
-        thread.deleteLater()
+        worker.deleteLater()
         self._worker = None
-        self._thread = None
-        self._reaper = None
         self._submitted_search = None
         self.idle.emit(self)
 
@@ -1580,14 +1569,32 @@ class AIPlayer(QObject):
     def identity_for_match(self, match_id: int) -> USIIdentity | None:
         return self._engine_identity if self.engine_match_id == match_id else None
 
+    def pending_elapsed_ms(self, request: SearchRequest) -> int | None:
+        worker = self._worker
+        clock = self.match_controller.match_clock
+        if worker is None or clock is None or self._closing.is_set():
+            return None
+        transport = worker._transport
+        event = transport.pending_result(SearchKey(transport.generation, request.match_id, request.search_id))
+        return clock.received_elapsed_ms(event.at_ns, event.clock_ns) if event is not None else None
+
+    def _account_for_delivery(self, request: SearchRequest) -> None:
+        worker = self._worker
+        match = self.match_controller
+        if (worker is not None and worker.result_monotonic_ns is not None and match.match_clock is not None
+                and worker._last_completed_request == request and match.is_current_search(request)):
+            match.match_clock.received_elapsed_ms(worker.result_monotonic_ns, worker.result_clock_ns, delivered=True)
+
     @Slot(object, object)
     def _on_move_ready(self, request: SearchRequest, move: Move) -> None:
         if not self._closing.is_set() and self.match_controller is not None:
+            self._account_for_delivery(request)
             self.match_controller.submit_ai_move(request, move)
 
     @Slot(object)
     def _on_resigned(self, request: SearchRequest) -> None:
         if not self._closing.is_set() and self.match_controller is not None:
+            self._account_for_delivery(request)
             self.match_controller.submit_ai_resignation(request)
 
     @Slot(object)

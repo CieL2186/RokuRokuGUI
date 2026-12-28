@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QBoxLayout, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import dialog_spacing, readout, typography
 from source.controller.match_search_info import MatchSearchResult, MatchSearchSnapshot, SearchStatus
 from source.engine.search_info import SearchSample
 from source.gui.evaluation_graph import EvaluationGraph, GraphData, GraphPoint, WinRatePerspective, graph_mode_control
@@ -90,22 +91,32 @@ class SearchInfoPanel(QWidget):
         self._rendered_details: dict[str, str] = {}
         self._expanded_graph: EvaluationGraph | None = None
         self._dialog: QDialog | None = None
+        self.page_hidden = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 2, 8, 6)
         layout.setSpacing(4)
-        header = QHBoxLayout()
-        header.setSpacing(12)
-        layout.addLayout(header)
+        self.header = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.header.setSpacing(4)
+        layout.addLayout(self.header)
+        controls = QHBoxLayout()
+        controls.setSpacing(4)
+        self.header.addLayout(controls)
+        seats = QHBoxLayout()
+        seats.setSpacing(8)
+        self.header.addLayout(seats, 1)
         self.expand = QToolButton(self)
         self.expand.setText("探索情報　先手基準")
+        typography(self.expand, 13, bold=True)
+        self.expand.setToolTip("先手基準の評価値・PVとグラフを開閉")
         self.expand.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.expand.setCheckable(True)
         self.expand.setArrowType(Qt.ArrowType.RightArrow)
-        header.addWidget(self.expand, alignment=Qt.AlignmentFlag.AlignTop)
+        controls.addWidget(self.expand, alignment=Qt.AlignmentFlag.AlignTop)
         self.summaries = {side: _SummaryLabel(self) for side in SIDE_NAMES}
         for label in self.summaries.values():
-            header.addWidget(label, 1, Qt.AlignmentFlag.AlignTop)
+            typography(label, 13)
+            seats.addWidget(label, 1, Qt.AlignmentFlag.AlignTop)
         self.experimental_status = _SummaryLabel(self)
         self.experimental_status.hide()
         layout.addWidget(self.experimental_status)
@@ -113,7 +124,7 @@ class SearchInfoPanel(QWidget):
         self.experimental_button = QPushButton("試験の適用条件・精度…")
         self.experimental_button.hide()
         self.experimental_button.clicked.connect(self._show_experimental_conditions)
-        header.addWidget(self.experimental_button, alignment=Qt.AlignmentFlag.AlignTop)
+        controls.addWidget(self.experimental_button, alignment=Qt.AlignmentFlag.AlignTop)
         self._experimental_description = ""
 
         self.details = _DetailArea(self)
@@ -140,13 +151,15 @@ class SearchInfoPanel(QWidget):
             column_layout.setContentsMargins(0, 0, 0, 0)
             column_layout.setSpacing(3)
             selection = QComboBox()
+            selection.setAccessibleName(label + "の探索結果")
+            selection.setToolTip("自動は現在の結果を優先し、なければ前回の結果を表示")
             selection.addItem(label + "｜自動", None)
             selection.addItem(label + "｜現在", "current")
             selection.addItem(label + "｜前回", "previous")
             selection.currentIndexChanged.connect(lambda _index: self.refresh_requested.emit())
             column_layout.addWidget(selection)
             info_text = QPlainTextEdit()
-            info_text.setReadOnly(True)
+            readout(info_text)
             info_text.setMinimumHeight(54)
             info_text.setAccessibleName(label + "の評価値・PV・USI原文")
             column_layout.addWidget(info_text, 1)
@@ -175,6 +188,13 @@ class SearchInfoPanel(QWidget):
         self.enlarge.clicked.connect(self._show_enlarged)
         self.hide()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Keep both seats' W/D/L values visible when the compact panel is open.
+        direction = QBoxLayout.Direction.TopToBottom if self.width() < 800 else QBoxLayout.Direction.LeftToRight
+        if self.header.direction() != direction:
+            self.header.setDirection(direction)
+
     def _toggle_details(self, expanded: bool) -> None:
         self.expand.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
         self.details.setVisible(expanded)
@@ -191,6 +211,8 @@ class SearchInfoPanel(QWidget):
         dialog.setWindowTitle("試験的WDLの適用条件と精度")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setText(self._experimental_description)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok)
+        dialog.button(QMessageBox.StandardButton.Ok).setText("閉じる")
         dialog.exec()
 
     def _change_tab(self, index: int) -> None:
@@ -204,6 +226,7 @@ class SearchInfoPanel(QWidget):
             self._dialog.setMinimumSize(430, 320)
             self._dialog.resize(760, 500)
             layout = QVBoxLayout(self._dialog)
+            dialog_spacing(layout)
             self._expanded_mode = graph_mode_control(match=True)
             self._expanded_mode.setCurrentIndex(self.graph_mode.currentIndex())
             self._expanded_mode.currentIndexChanged.connect(self._set_graph_mode)
@@ -229,11 +252,12 @@ class SearchInfoPanel(QWidget):
         return self.graph_mode.currentData()
 
     @property
+    def expanded_visible(self) -> bool:
+        return self._dialog is not None and self._dialog.isVisible()
+
+    @property
     def wants_graph(self) -> bool:
-        return self.isVisible() and (
-            (self.details.isVisible() and self.tabs.currentIndex() == 1)
-            or (self._dialog is not None and self._dialog.isVisible())
-        )
+        return self.expanded_visible or (self.details.isVisible() and self.tabs.currentIndex() == 1)
 
     def refresh_graph(self, data: GraphData) -> None:
         self.graph.set_data(data)
@@ -264,10 +288,14 @@ class SearchInfoPanel(QWidget):
             selection.setCurrentIndex(0)
 
     def hideEvent(self, event) -> None:
+        if not self.page_hidden:
+            self.stop_display()
+        super().hideEvent(event)
+
+    def stop_display(self) -> None:
         self._cancel_conversion()
         if self._dialog is not None:
             self._dialog.hide()
-        super().hideEvent(event)
 
     def _cancel_conversion(self) -> None:
         self._pv.cancel()
@@ -362,8 +390,6 @@ class SearchInfoPanel(QWidget):
         score_label = score_text(score.black_score if score is not None else None)
         lines.append(f"評価値（先手基準）　{score_label}" + (f"｜{_sample_label(score)}" if score else ""))
         lines.append(wdl_text(wdl))
-        if wdl is not None:
-            lines.append(f"{wdl_source_text(wdl, context.engine)}｜{search_root_text(context)}")
         if score is not None and pv is not None and score is not pv:
             lines.append("評価値とPVは別のinfo行から取得")
 
@@ -379,6 +405,8 @@ class SearchInfoPanel(QWidget):
                 if converted.diagnostic:
                     lines.append(converted.diagnostic)
 
+        if wdl is not None:
+            lines.append(f"{wdl_source_text(wdl, context.engine)}｜{search_root_text(context)}")
         if result.update.reply is not None:
             reply = result.update.reply
             bestmove = reply.move.to_usi() if reply.move is not None else reply.kind.value

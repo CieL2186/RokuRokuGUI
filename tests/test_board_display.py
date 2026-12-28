@@ -140,11 +140,19 @@ class BoardDisplayTest(unittest.TestCase):
                     self.assertLess(abs(widget.height() - dimensions[1] * group.scale), 2)
                     self.assertAlmostEqual(widget._transform().scale, group.scale)
                 self.assertGreater(window.move_list_widget.height(), 90)
-                self.assertTrue(window.clock_label.isVisible())
+                for seat in group.seats.values():
+                    self.assertTrue(seat.isVisible())
+                    self.assertTrue(group.rect().contains(seat.geometry()))
+                    self.assertFalse(seat.geometry().intersects(group.board_widget.geometry()))
                 pixmap = window.grab()
                 self.assertAlmostEqual(pixmap.devicePixelRatio(), window.devicePixelRatioF())
                 self.assertLess(abs(pixmap.width() - window.width() * pixmap.devicePixelRatio()), 1)
         self.assertEqual(window.size(), window.minimumSize())
+        self.assertFalse(window.move_list_widget.isVisible())
+        window.page_button.click()
+        self.assertTrue(window.move_list_widget.isVisible())
+        window.resize(1120, 720)
+        self.app.processEvents()
         self.assertGreater(window.move_list_widget.mapToGlobal(window.move_list_widget.rect().topLeft()).x(),
                            group.mapToGlobal(group.rect().topRight()).x())
 

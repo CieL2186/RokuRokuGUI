@@ -8,6 +8,7 @@ from threading import Event
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel, QMessageBox
 
+from source.gui.ui_style import dialog_spacing, typography
 from source.debug_log_export import (
     ExportFormat, ExportSelection, ExportSnapshot, LogExportCancelled, export_destination,
     inspect_destination, save_debug_log,
@@ -33,11 +34,13 @@ class DebugLogSettingsDialog(QDialog):
             self.rows_combo.addItem(f"{value:,}行", value)
         self.rows_combo.setCurrentIndex(max(0, self.rows_combo.findData(rows)))
         layout = QFormLayout(self)
+        dialog_spacing(layout)
         layout.addRow("保持行数", self.rows_combo)
         note = QLabel(f"本文は最大 {capacity / (1024 * 1024):g} MiB です。行数と容量の両方を適用します。\n"
                       "保持行数を減らすと、上限を超えた履歴は削除されます。")
         note.setTextFormat(Qt.TextFormat.PlainText)
         note.setWordWrap(True)
+        typography(note, 13)
         layout.addRow(note)
         self.buttons = _buttons(self, "適用")
         layout.addRow(self.buttons)
@@ -56,12 +59,14 @@ class DebugLogExportDialog(QDialog):
         self.format_combo.addItem("テキスト（.txt）", ExportFormat.TEXT)
         self.format_combo.addItem("JSON Lines（.jsonl）", ExportFormat.JSON_LINES)
         layout = QFormLayout(self)
+        dialog_spacing(layout)
         layout.addRow("保存対象", self.scope_combo)
         layout.addRow("形式", self.format_combo)
         note = QLabel("文字コードは UTF-8 です。保存開始時点で共有履歴に残っているログを保存します。\n"
                       "ログ本文にエンジンのパスなど、PC固有の情報が含まれる場合があります。")
         note.setTextFormat(Qt.TextFormat.PlainText)
         note.setWordWrap(True)
+        typography(note, 13)
         layout.addRow(note)
         self.buttons = _buttons(self, "保存先へ…")
         layout.addRow(self.buttons)

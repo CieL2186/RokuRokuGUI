@@ -16,6 +16,8 @@ from source.controller.game_controller import AIPlayer, GameController
 from source.controller.match_clock import ClockResult, MatchClock
 from source.controller.match_controller import GameState, MatchController
 from source.engine.ai_worker import AIWorker
+from source.engine.usi_transport import Kind
+from qt_test_support import wait_for_transport_event
 from source.core.move import Move
 
 
@@ -201,14 +203,11 @@ class QtSearchDeliveryTest(unittest.TestCase):
                 controller.new_game_from_settings(settings)
                 old = controller.black_player
                 self.assertIsInstance(old, AIPlayer)
-                queued = Event()
-                notification = old._worker.error if fail else old._worker.move_ready
-                notification.connect(lambda *_: queued.set(), Qt.ConnectionType.DirectConnection)
                 try:
                     self.wait_until(lambda: any("< info string searching" in line for line in logs))
                     # Queue the real notification while the GUI thread is still on the old match.
                     release.touch()
-                    self.assertTrue(queued.wait(2))
+                    self.assertTrue(wait_for_transport_event(old._worker._transport, Kind.ERROR if fail else Kind.BESTMOVE))
                     controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
                     self.assertIn(old, controller._engines.values())
                     self.assertEqual(controller.match_controller.state, GameState.ENDED)

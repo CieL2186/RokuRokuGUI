@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, QSignalBlocker, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QGridLayout, QLabel, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
+from source.gui.ui_style import typography
 from source.controller.analysis_study import AnalysisStudy
 from source.core.move import Move
 from source.engine.search_info import SearchPosition
@@ -56,13 +57,10 @@ class AnalysisNavigation(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        heading = QLabel("AI検討モード", self)
-        font = heading.font()
-        font.setBold(True)
-        heading.setFont(font)
-        layout.addWidget(heading)
+        self.setAccessibleName("AI検討モード")
         self.position_label = QLabel(self)
         self.position_label.setTextFormat(Qt.TextFormat.PlainText)
+        typography(self.position_label, bold=True)
         layout.addWidget(self.position_label)
         buttons = QGridLayout()
         buttons.setSpacing(4)
@@ -71,6 +69,8 @@ class AnalysisNavigation(QWidget):
         self.last_button = QPushButton("最終局面", self)
         self.back_button = QPushButton("1手戻る", self)
         self.next_button = QPushButton("1手進む", self)
+        self.back_button.setToolTip("1手戻る（←）")
+        self.next_button.setToolTip("1手進む（→）")
         for i, button in enumerate((self.first_button, self.last_button, self.back_button, self.next_button)):
             buttons.addWidget(button, i // 2, i % 2)
         self.return_button = QPushButton("元棋譜に戻る", self)

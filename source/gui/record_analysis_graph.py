@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPolyg
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 
+from source.gui.ui_style import typography
 class PlotMark(Enum):
     VALUE = auto()
     LOWER = auto()
@@ -59,6 +60,7 @@ class RecordAnalysisGraph(QWidget):
         super().__init__(parent)
         self.setAccessibleName("棋譜解析の評価値グラフ")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        typography(self, 13)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.series: TimelineSeries | None = None
         self.selected: int | None = None
@@ -72,7 +74,7 @@ class RecordAnalysisGraph(QWidget):
 
     def _axis(self) -> QRectF:
         height = self.fontMetrics().height()
-        left = max(48, self.fontMetrics().horizontalAdvance("−2,000") + 8)
+        left = max(48, self.fontMetrics().horizontalAdvance("−99,999") + 8)
         return QRectF(left, height * 2 + 4, self.width() - left - 16, self.height() - height * 4 - 8)
 
     def _x(self, axis: QRectF, ply: int) -> float:
@@ -104,7 +106,10 @@ class RecordAnalysisGraph(QWidget):
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         height = painter.fontMetrics().height()
-        painter.drawText(6, height, self.series.title)
+        title = self.series.title
+        if self.selected is not None:
+            title += f"　｜　選択 {self.selected}手"
+        painter.drawText(6, height, title)
         points = [self.series.point_at(ply) for ply in range(self.series.last_ply + 1)]
         if self.series.win_rate:
             limit = 1000
@@ -163,13 +168,17 @@ class RecordAnalysisGraph(QWidget):
                 previous = point
             else:
                 previous = None
-            markers.append((location, point, value != clipped))
+            markers.append((ply, location, point, value != clipped))
 
         painter.setPen(QPen(line, 1.6))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
-        for location, point, clipped in markers:
+        for ply, location, point, clipped in markers:
             self._draw_numeric(painter, location, point, clipped, line, base)
+            if ply == self.selected:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(ink, 1.6))
+                painter.drawEllipse(location, 7, 7)
 
         painter.setPen(ink)
         bottom = self.height() - height - 1

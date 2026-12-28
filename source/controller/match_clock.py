@@ -114,6 +114,27 @@ class MatchClock:
         self._turn_now = now or self._now
         self.turn_started_at = (self._turn_now or time.monotonic)() if started_at is None else started_at
 
+    def received_elapsed_ms(self, monotonic_ns: int, perf_counter_ns: int, *, delivered=False) -> int | None:
+        """Use the clock of this turn, including any segments before a pause."""
+        if self.turn_started_at is None or self._frozen_elapsed_ms is not None:
+            return None
+        if self._turn_now is None:
+            received = monotonic_ns / 1e9
+            now = time.monotonic()
+        elif self._turn_now is getattr(time, "perf_counter", None):
+            received = perf_counter_ns / 1e9
+            now = self._turn_now()
+        else:
+            return None
+        if self.turn_started_at <= received <= now:
+            elapsed_ns = self._elapsed_ns(received)
+            if delivered:
+                # Exclude queue latency only. Legality checks still run on the clock.
+                self._elapsed_before_segment_ns = elapsed_ns
+                self.turn_started_at = now
+            return elapsed_ns // 1_000_000
+        return None
+
     def elapsed_ms(self, *, now: float | None = None) -> int:
         if self._frozen_elapsed_ms is not None:
             return self._frozen_elapsed_ms
@@ -190,11 +211,11 @@ class MatchClock:
         self.stop_current_turn()
 
     def display_text(self) -> str:
-        black_text = self._side_display_text("black")
-        white_text = self._side_display_text("white")
+        black_text = self.side_display_text("black")
+        white_text = self.side_display_text("white")
         return f"先手: {black_text} / 後手: {white_text}"
 
-    def _side_display_text(self, side: Side) -> str:
+    def side_display_text(self, side: Side) -> str:
         if self.time_mode == "none":
             return "無制限"
 

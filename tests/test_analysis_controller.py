@@ -2,16 +2,16 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event
 import unittest
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from qt_test_support import destroy_widgets, run_events_for, wait_for_qt
+from qt_test_support import destroy_widgets, run_events_for, wait_for_qt, wait_for_transport_event
 from source.controller.analysis_controller import AnalysisController, AnalysisEngine, AnalysisState, AnalysisTarget
 from source.core.position import Position
 from source.engine.ai_worker import EngineTimeouts
+from source.engine.usi_transport import Kind
 from source.engine.search_info import SearchPosition
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings, SearchMode
 from source.engine.usi_parser import BestMoveKind, move_from_usi
@@ -219,11 +219,9 @@ class AnalysisControllerTest(unittest.TestCase):
         self.open(mode="race", settings=DEPTH)
         self.wait(lambda: "go depth 2" in self.commands())
         first = self.controller.result().request
-        worker_completed = Event()
-        self.controller._worker.analysis_finished.connect(lambda _request: worker_completed.set(),
-                                                           Qt.ConnectionType.DirectConnection)
+        transport = self.controller._worker._transport
         self.gate.touch()
-        self.assertTrue(worker_completed.wait(3))
+        self.assertTrue(wait_for_transport_event(transport, Kind.BESTMOVE, 3))
         self.controller.set_target(target(1))
         self.assertIsNone(self.controller.result())
         self.wait_state(AnalysisState.COMPLETE)
@@ -235,11 +233,9 @@ class AnalysisControllerTest(unittest.TestCase):
     def test_explicit_stop_rejects_a_bestmove_queued_for_delivery(self):
         self.open(mode="race", settings=DEPTH)
         self.wait(lambda: "go depth 2" in self.commands())
-        worker_completed = Event()
-        self.controller._worker.analysis_finished.connect(lambda _request: worker_completed.set(),
-                                                           Qt.ConnectionType.DirectConnection)
+        transport = self.controller._worker._transport
         self.gate.touch()
-        self.assertTrue(worker_completed.wait(3))
+        self.assertTrue(wait_for_transport_event(transport, Kind.BESTMOVE, 3))
         self.controller.stop()
         self.wait_state(AnalysisState.STOPPED)
         self.assertIsNone(self.controller.result().update.reply)

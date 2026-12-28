@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -46,6 +46,9 @@ class HandStandWidget(QWidget):
         if side == "black" and self.stand_pixmap.isNull():
             self.stand_pixmap = self._images.get("stands/brack_stands.png")
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("先手の駒台" if side == "black" else "後手の駒台")
+        self._cursor_piece: str | None = None
 
     def sizeHint(self) -> QSize:
         return QSize(geometry.STAND_WIDTH, geometry.STAND_HEIGHT)
@@ -64,6 +67,8 @@ class HandStandWidget(QWidget):
         normalized = self._normalize_hands(hands or {})
         if normalized != self.hands:
             self.hands = normalized
+            if self._cursor_piece not in self.hands:
+                self._cursor_piece = None
             self.update()
 
     def set_selected_piece(self, piece: str | None) -> None:
@@ -125,9 +130,47 @@ class HandStandWidget(QWidget):
             if piece is None:
                 self.hand_cancel_requested.emit(self.side)
             else:
+                self._cursor_piece = piece
                 self.hand_piece_clicked.emit(self.side, piece)
         else:
             super().mousePressEvent(event)
+
+    def event(self, event):
+        if (event.type() == QEvent.ShortcutOverride and self.input_enabled and self.active
+                and event.key() in (Qt.Key_Left, Qt.Key_Right)):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if not self.input_enabled or not self.active:
+            return super().keyPressEvent(event)
+        pieces = [piece for piece in self.PIECE_ORDER if self.hands.get(piece)]
+        key = event.key()
+        if key == Qt.Key_Escape:
+            self.hand_cancel_requested.emit(self.side)
+        elif pieces and key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+            step = -1 if key in (Qt.Key_Left, Qt.Key_Up) else 1
+            index = pieces.index(self._cursor_piece) if self._cursor_piece in pieces else 0
+            self._cursor_piece = pieces[(index + step) % len(pieces)]
+            self.setAccessibleDescription(self._cursor_piece)
+            self.update()
+        elif pieces and key in (Qt.Key_Enter, Qt.Key_Return, Qt.Key_Space):
+            if not event.isAutoRepeat():
+                self.hand_piece_clicked.emit(self.side, self._cursor_piece or pieces[0])
+        else:
+            return super().keyPressEvent(event)
+        event.accept()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self._cursor_piece is None:
+            self._cursor_piece = next((p for p in self.PIECE_ORDER if self.hands.get(p)), None)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         transform = self._transform()
@@ -162,6 +205,10 @@ class HandStandWidget(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor("#ffbe28"), 2))
             painter.drawRoundedRect(layout.slot.adjusted(2, 2, -2, -2), 5, 5)
+        if self.hasFocus() and self.active and self.input_enabled and self._cursor_piece == piece:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor("#182e33"), 3, Qt.DashLine))
+            painter.drawRect(layout.slot.adjusted(3, 3, -3, -3))
 
     def _draw_fallback_piece(self, painter: QPainter, rect: QRectF, piece: str) -> None:
         painter.save()

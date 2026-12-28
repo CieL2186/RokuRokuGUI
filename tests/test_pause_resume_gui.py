@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import PropertyMock, patch
 
-from PySide6.QtCore import QPoint, QRect, QSettings, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -428,6 +428,9 @@ class PauseResumeGuiTest(unittest.TestCase):
                     with patch.object(self.match, "state", state):
                         w._set_status(status)
                         self.app.processEvents()
+                        # Font changes can post a new layout request during processEvents().
+                        # Measure the menu after the window has applied that request.
+                        self.app.sendPostedEvents(w, QEvent.Type.LayoutRequest)
                         self.assertEqual(self.pause.text(), label)
                         menu = w.menuBar()
                         rect = menu.actionGeometry(self.pause)

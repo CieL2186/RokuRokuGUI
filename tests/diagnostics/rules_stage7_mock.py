@@ -22,17 +22,19 @@ from stage4_runtime import process_memory, same_process
 
 class Trial(EngineCommunicationTest):
     def tracked(self):
-        previous = AIWorker._on_started
+        from source.engine.match_transport import MatchTransport
+        previous = MatchTransport._wire
         processes = {}
 
-        def observe(worker):
-            pid = worker._process.process_id
-            sample = process_memory(pid)
-            assert sample is not None
-            processes[pid] = sample["created_100ns"]
-            return previous(worker)
+        def observe(transport, direction, line, stamp):
+            if direction == ">" and line == "usi":
+                pid = transport.process_id
+                sample = process_memory(pid)
+                assert sample is not None
+                processes[pid] = sample["created_100ns"]
+            previous(transport, direction, line, stamp)
 
-        hook = patch.object(AIWorker, "_on_started", observe)
+        hook = patch.object(MatchTransport, "_wire", observe)
         hook.start()
         self.addCleanup(hook.stop)
         self.addCleanup(lambda: self.assertFalse([pid for pid, created in processes.items()

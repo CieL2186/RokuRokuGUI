@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QTimer, Qt
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QEventLoop, QTimer, Qt
+from PySide6.QtWidgets import QMainWindow, QWidget
 from shiboken6 import isValid
 
 
@@ -31,6 +31,16 @@ def wait_for_qt(predicate: Callable[[], bool], *, seconds: float) -> bool:
     return True
 
 
+def show_before_engine_start(window: QMainWindow) -> None:
+    """Complete the initial layout cleanup before a fixture starts engines synchronously."""
+    window.show()
+    # Qt can post DeferredDelete for a zero-duration geometry animation during show().
+    # Dispatch only these finished animations, leaving unrelated events and workers alone.
+    for animation in window.centralWidget().findChildren(QAbstractAnimation):
+        if animation.state() == QAbstractAnimation.State.Stopped:
+            QCoreApplication.sendPostedEvents(animation, QEvent.Type.DeferredDelete)
+
+
 def destroy_widgets(*widgets: QWidget) -> None:
     # Call after close() has completed and the fixture's workers have stopped.
     for widget in widgets:
@@ -49,3 +59,10 @@ def capture_wdl_screenshot(widget: QWidget, name: str) -> None:
         pixmap = widget.grab()
         if pixmap.isNull() or not pixmap.save(str(path)):
             raise AssertionError(f"スクリーンショットを保存できません: {path}")
+
+
+def wait_for_transport_event(transport, kind, seconds=2):
+    """Observe a real queued notification without running the GUI event loop."""
+    with transport._changed:
+        return transport._changed.wait_for(
+            lambda: any(event.kind is kind for event in transport._events), seconds)

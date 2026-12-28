@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import enumerate as threads
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
@@ -14,9 +14,10 @@ from source.controller.end_settings import Adjudication
 from source.controller.match_controller import EndReason, GameState
 from source.core.move import Move
 from source.debug_log import DebugLogLimits, LogKind, LogLoss, LogSeat, TurnLogState
+from source.engine.match_transport import MatchTransport
 from source.engine.ai_worker import AIWorker, EngineTimeouts
 from source.engine.usi_parser import ResponseKind
-from source.engine.usi_process import STDERR_LINE_LIMIT, STDOUT_LINE_LIMIT, USIProcess
+from source.engine.usi_transport import _MAX_STDERR, _MAX_LINE, _lines
 from source.gui.debug_window import DebugWindow
 from source.gui.kifu_dialogs import SaveChoice
 from source.gui.main_window import MainWindow
@@ -71,6 +72,7 @@ class DebugLogIntegrationTest(unittest.TestCase):
         self.legacy = []
         self.info_signals = []
         self.received_info = Counter()
+        self.observe_info()
         factory = patch("source.controller.game_controller.AIWorker", self.worker)
         factory.start()
         self.addCleanup(factory.stop)
@@ -87,15 +89,19 @@ class DebugLogIntegrationTest(unittest.TestCase):
 
         worker.info.connect(lambda _request, info: self.info_signals.append(info),
                             Qt.ConnectionType.DirectConnection)
-        handle_response = worker._handle_response
-
-        def observe(response):
-            if response.kind is ResponseKind.INFO:
-                self.received_info[response.text] += 1
-            handle_response(response)
-
-        worker._handle_response = observe
         return worker
+
+    def observe_info(self):
+        wire = MatchTransport._wire
+
+        def observe(transport, direction, line, stamp):
+            if direction == "<" and line.startswith("info "):
+                self.received_info[line[5:]] += 1
+            wire(transport, direction, line, stamp)
+
+        hook = patch.object(MatchTransport, "_wire", observe)
+        hook.start()
+        self.addCleanup(hook.stop)
 
     def wait(self, predicate):
         self.assertTrue(wait_for_qt(predicate, seconds=7), "Qt処理の完了待ちが時間切れ")
@@ -109,7 +115,7 @@ class DebugLogIntegrationTest(unittest.TestCase):
         self.assertFalse(self.debug.inbox.enabled)
         self.assertEqual(self.debug.inbox.stats()[0], 0)
         for player in self.players:
-            self.assertIsNone(player._thread)
+            self.assertFalse(player.is_busy)
             self.assertIsNone(player._worker)
         self.assertFalse(self.actions.worker.busy or self.window._replay_preparation.busy)
         self.wait(lambda: not any(t.name.startswith(("ki2-save", "ki2-replay")) for t in threads()))
@@ -138,25 +144,14 @@ class DebugLogIntegrationTest(unittest.TestCase):
         self.manual.active()
 
     def test_usi_framing_has_independent_bounds_for_split_and_invalid_lines(self):
-        process = USIProcess()
-        process._encoding = "utf-8"
-        out, err, oversized = [], [], []
-        process.stdout_line.connect(out.append)
-        process.stderr_line.connect(err.append)
-        process.oversized_line.connect(lambda *args: oversized.append(args))
-        for channel, limit, good in (("stdout", STDOUT_LINE_LIMIT, b"readyok"),
-                                     ("stderr", STDERR_LINE_LIMIT, b"next")):
-            buffer = getattr(process, "_" + channel)
-            signal = getattr(process, channel + "_line")
-            process._receive(b"x" * limit, buffer, signal)
-            self.assertEqual(len(buffer), limit)
-            process._receive(b"y" * (4 * limit), buffer, signal)
-            self.assertFalse(buffer)
-            process._receive(good + b"\n" + good[:2], buffer, signal)
-            process._receive(good[2:] + b"\r\n\xf0\n", buffer, signal)
-        self.assertEqual(out, ["readyok", "\ufffd"])
-        self.assertEqual(err, ["next", "\ufffd"])
-        self.assertEqual(oversized, [("stdout", STDOUT_LINE_LIMIT), ("stderr", STDERR_LINE_LIMIT)])
+        self.assertEqual((_MAX_LINE, _MAX_STDERR), (256 * 1024, 64 * 1024))
+        for limit, good in ((_MAX_LINE, b"readyok"), (_MAX_STDERR, b"next")):
+            stream = Mock()
+            stream.read.side_effect = [b"x" * limit, b"y" * (4 * limit), good + b"\n" + good[:2],
+                                       good[2:] + b"\r\n\xf0\n", b""]
+            lines = [line.decode("utf8", errors="replace") if line is not None else None
+                     for line in _lines(stream, limit)]
+            self.assertEqual(lines, [None, good.decode(), "\ufffd"])
 
     def test_flood_does_not_block_control_or_info_even_with_recording_off(self):
         for enabled in (True, False):

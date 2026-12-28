@@ -1,4 +1,4 @@
-"""Controllable USI child process for QProcess integration tests."""
+"""Controllable USI child process for engine transport integration tests."""
 
 import json
 import os

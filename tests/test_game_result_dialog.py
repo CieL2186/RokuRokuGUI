@@ -384,7 +384,7 @@ class GameResultGuiTest(unittest.TestCase):
                 release.set()
             self.wait(lambda: not self.game._engines and not self.saves.busy)
             self.assertIsNone(engine._worker)
-            self.assertIsNone(engine._thread)
+            self.assertFalse(engine.is_busy)
             loaded = load_ki2(next(self.root.glob("*.ki2")))
             self.assertEqual(loaded.record.plies, 0)
 
@@ -429,7 +429,7 @@ class GameResultGuiTest(unittest.TestCase):
             self.close()
         self.assertFalse(timer.isActive())
         self.assertIsNone(self.match._pending_ai_move)
-        self.assertIsNone(engine._thread)
+        self.assertFalse(engine.is_busy)
         self.assertIsNone(engine._worker)
         self.assertFalse(self.match.position.move_history)
         self.assertIsNone(self.window._queued_game_result_key)

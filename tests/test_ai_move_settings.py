@@ -146,9 +146,8 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
         window.close()
         self.wait(lambda: not window.isVisible() and not game._engines and not window.file_actions.saves.busy)
         for engine in engines:
-            self.assertIsNone(engine._thread)
+            self.assertFalse(engine.is_busy)
             self.assertIsNone(engine._worker)
-            self.assertIsNone(engine._reaper)
         timer = game._ai_move_timer
         if timer is not None:
             self.assertFalse(timer.isActive())

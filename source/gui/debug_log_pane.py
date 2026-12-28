@@ -7,6 +7,7 @@ from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
+from source.gui.ui_style import ElidedLabel, readout, typography
 from source.debug_log import PAUSE_EVENT_LABELS, PHASE_LABELS, LogContext, LogEntry, LogKind, LogSeat, TurnKey
 
 
@@ -75,7 +76,8 @@ class DebugLogPane(QWidget):
         self._rows: deque[_DocumentRow] = deque()
         self._bytes = 0
 
-        self.title = QLabel()
+        self.title = ElidedLabel()
+        typography(self.title, 14, bold=True)
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.title.setMinimumWidth(100)
@@ -98,7 +100,7 @@ class DebugLogPane(QWidget):
         self.set_page_controls(1)
 
         self.editor = QPlainTextEdit()
-        self.editor.setReadOnly(True)
+        readout(self.editor, log=True)
         self.editor.setUndoRedoEnabled(False)
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.editor.viewport().installEventFilter(self)
@@ -183,7 +185,7 @@ class DebugLogPane(QWidget):
                 title += f"  ｜  {engine}"
         if title != self.title.text():
             self.title.setText(title)
-        self.title.setToolTip("エンジン名は表示位置のログに記録された識別情報です。")
+        self.title.setToolTip(title + "\nエンジン名は表示位置のログに記録された識別情報です。")
 
     def release_document(self) -> None:
         self._updating = True

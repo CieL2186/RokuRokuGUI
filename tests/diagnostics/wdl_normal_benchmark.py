@@ -30,7 +30,7 @@ def run(args, root, engine):
     from PySide6.QtCore import QSettings, QTimer, Qt
     from PySide6.QtWidgets import QApplication
     from source.controller.match_clock import MatchClock
-    from source.engine.ai_worker import AIWorker
+    from source.engine.match_transport import MatchTransport
     from source.engine.search_limits import SearchSettings, SearchMode
     from source.gui.evaluation_graph import EvaluationCanvas
     from source.gui.main_window import MainWindow
@@ -56,7 +56,7 @@ def run(args, root, engine):
     pending_sent, pending_reply = {}, {}
     previous_tick = {}
     current = "hidden"
-    send_original, receive_original = AIWorker._send, AIWorker._on_stdout
+    original_wire = MatchTransport._wire
     finish_original, move_original = MatchClock.finish_turn, match.on_move_played
     render_original = EvaluationCanvas._render
     expected = {}
@@ -88,9 +88,9 @@ def run(args, root, engine):
         samples.append({"s": round(perf_counter() - started, 3), "stage": stage, "graph": current,
                         "gui": process_memory(pid), "engines": engines, "threads": thread_counts((pid,))})
 
-    def send(worker, line, **kwargs):
-        process = worker._process.process_id
-        if line == "usi":
+    def wire(worker, direction, line, stamp):
+        process = worker.process_id
+        if direction == ">" and line == "usi":
             active.add(process)
             inspect_process(process)
         elif line.startswith("go "):
@@ -98,14 +98,11 @@ def run(args, root, engine):
             pending_sent[worker.side] = perf_counter()
         elif line == "quit":
             inspect_process(process)
-        return send_original(worker, line, **kwargs)
-
-    def receive(worker, line):
-        if line.startswith("bestmove "):
+        elif direction == "<" and line.startswith("bestmove "):
             now = perf_counter()
             metric[current]["go_bestmove"].append((now - pending_sent.pop(worker.side)) * 1000)
             pending_reply[worker.side] = now
-        return receive_original(worker, line)
+        original_wire(worker, direction, line, stamp)
 
     def finish_turn(clock, side):
         before = clock.snapshot_remaining()
@@ -158,8 +155,7 @@ def run(args, root, engine):
     }
     try:
         with ExitStack() as stack:
-            stack.enter_context(patch.object(AIWorker, "_send", send))
-            stack.enter_context(patch.object(AIWorker, "_on_stdout", receive))
+            stack.enter_context(patch.object(MatchTransport, "_wire", wire))
             stack.enter_context(patch.object(MatchClock, "finish_turn", finish_turn))
             stack.enter_context(patch.object(match, "on_move_played", move))
             stack.enter_context(patch.object(EvaluationCanvas, "_render", render))

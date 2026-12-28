@@ -10,6 +10,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QComboBox, QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
+from source.gui.ui_style import typography
 from source.controller.match_search_info import EvaluationHistory, EvaluationPoint, WinRateHistory, WinRatePoint
 from source.engine.search_info import CentipawnScore, MateScore
 from source.engine.usi_parser import ScoreBound
@@ -81,10 +82,11 @@ def point_details(point: GraphPoint, perspective: WinRatePerspective = WinRatePe
         chance = probability_text(perspective.probability(point))
         depth = point.depth if point.depth is not None else "—"
         return (
-            f"{side}AI｜{wdl_source_text(point.wdl, context.engine)}\n"
+            f"{side}AI｜探索開始局面　{search_root_text(context)}\n"
             f"表示基準　{perspective.value}｜グラフの値　{subject}の勝率 {chance}\n"
             f"先手基準の内訳　{wdl_text(point.wdl)}\n"
-            f"探索開始局面　{search_root_text(context)}｜選択手 {point.move.to_usi()}｜深さ {depth}"
+            f"選択手 {point.move.to_usi()}｜深さ {depth}\n"
+            f"{wdl_source_text(point.wdl, context.engine)}"
         )
     score = point.black_score
     kind = "詰み" if isinstance(score, MateScore) else "通常評価"
@@ -103,6 +105,8 @@ class EvaluationCanvas(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAccessibleName("先手基準のAI評価値グラフ")
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        typography(self, 13)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.data: GraphData | None = None
         self.selected_point: GraphPoint | None = None
@@ -139,7 +143,7 @@ class EvaluationCanvas(QWidget):
             for location, point in self._hits:
                 if point is self.selected_point:
                     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                    painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Text), 1))
+                    painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Text), 2))
                     painter.drawEllipse(location, 7, 7)
                     break
 
@@ -160,7 +164,8 @@ class EvaluationCanvas(QWidget):
             return
         win_rate = isinstance(data, WinRateGraphData)
         font_height = painter.fontMetrics().height()
-        left = max(40, painter.fontMetrics().horizontalAdvance("100%") + 6) if win_rate else 40
+        tick_sample = "100%" if win_rate else "−9,999"
+        left = max(40, painter.fontMetrics().horizontalAdvance(tick_sample) + 6)
         axis = QRectF(left, 2 * font_height + 12, self.width() - left - 14, self.height() - 4 * font_height - 21)
         if axis.width() <= 0 or axis.height() <= 0:
             return
@@ -177,7 +182,7 @@ class EvaluationCanvas(QWidget):
         legend = [(side, SIDE_NAMES[side] + suffix) for side in data.ai_seats]
         y_legend = font_height
         legend_width = sum(21 + painter.fontMetrics().horizontalAdvance(name) for _, name in legend)
-        if win_rate and x_legend + legend_width > self.width():
+        if x_legend + legend_width > self.width():
             x_legend, y_legend = 7, 2 * font_height
         for side, name in legend:
             painter.setPen(QPen(colors[side], 2, styles[side]))
@@ -358,6 +363,19 @@ class EvaluationCanvas(QWidget):
         detail = escape(point_details(point, perspective)).replace("\n", "<br>")
         QToolTip.showText(position, f"<p>{detail}</p>", self)
 
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and self._hits:
+            points = sorted((point for _, point in self._hits), key=lambda point: point.ply)
+            step = -1 if event.key() == Qt.Key.Key_Left else 1
+            if self.selected_point is None:
+                index = 0 if step > 0 else len(points) - 1
+            else:
+                index = max(0, min(len(points) - 1, points.index(self.selected_point) + step))
+            self.point_selected.emit(points[index])
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton and (point := self.point_at(event.position())) is not None:
             self.point_selected.emit(point)
@@ -380,11 +398,14 @@ class EvaluationGraph(QWidget):
         layout.addWidget(self.canvas, 1)
         self.range = QLabel()
         self.range.setWordWrap(True)
+        self._description = ""
+        typography(self.range, 13)
         layout.addWidget(self.range)
         self.details = None
         if expanded:
             self.details = QLabel()
             self.details.setTextFormat(Qt.TextFormat.PlainText)
+            typography(self.details)
             self.details.setWordWrap(True)
             self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             layout.addWidget(self.details)
@@ -415,7 +436,7 @@ class EvaluationGraph(QWidget):
             if data.history.evicted_through_ply:
                 description += f"\n{data.history.evicted_through_ply}手以前は保持範囲外"
             description += "\n△ 下限　▽ 上限　◆ 詰み"
-        self.range.setText(description)
+        self._description = description
         self._refresh_selection()
 
     def set_selection(self, point: GraphPoint | None) -> None:
@@ -437,7 +458,15 @@ class EvaluationGraph(QWidget):
             self.canvas.selected_point = point
             self.canvas.update()
         if self.details is None:
+            description = self._description
+            if point is not None:
+                value = (probability_text(data.perspective.probability(point)) if win_rate
+                         else score_text(point.black_score, short=True))
+                side = SIDE_NAMES[point.context.position.side_to_move]
+                description += f"　｜　選択 {point.ply}手・{side}AI {value}"
+            self.range.setText(description)
             return
+        self.range.setText(self._description)
         if point is not None:
             perspective = data.perspective if win_rate else WinRatePerspective.BLACK
             self.details.setText(point_details(point, perspective))

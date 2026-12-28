@@ -1,5 +1,6 @@
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QSpinBox, QWidget
 
+from source.gui.ui_style import typography
 from source.controller.analysis_controller import AnalysisEngine
 from source.engine.search_limits import AnalysisSearchSettings
 from source.gui.analysis_settings_dialog import AnalysisSettingsDialog
@@ -36,6 +37,7 @@ class RecordAnalysisSettingsDialog(AnalysisSettingsDialog):
         self.form.insertRow(1, "解析範囲", self.scope)
         self.first, self.last = QSpinBox(self), QSpinBox(self)
         self.range_text = QLabel()
+        self.range_text.setWordWrap(True)
         self.first.setAccessibleName("開始局面")
         self.last.setAccessibleName("終了局面")
         for spin in (self.first, self.last):
@@ -70,7 +72,9 @@ class RecordAnalysisSettingsDialog(AnalysisSettingsDialog):
         try:
             selected.resolve(self._replay)
         except ValueError as exc:
-            self.message.setText(str(exc))
+            self.message.setText(f"入力エラー　{exc}")
+            typography(self.message, bold=True)
+            (self.first if self.first.isEnabled() else self.scope).setFocus()
             return
         self.range = selected
         super()._apply()

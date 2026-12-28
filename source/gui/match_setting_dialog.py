@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from source.gui.ui_style import dialog_spacing, typography
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.match_controller import AI_MOVE_MIN_MS_VALUES
 from source.gui.ai_move_preferences import DEFAULT_AI_MOVE_MIN_MS
@@ -86,6 +87,7 @@ class MatchSettingDialog(QDialog):
 
     def _setup_ui(self) -> None:
         root_layout = QVBoxLayout(self)
+        dialog_spacing(root_layout)
         self.tabs = QTabWidget()
         root_layout.addWidget(self.tabs, 1)
 
@@ -124,10 +126,10 @@ class MatchSettingDialog(QDialog):
         cancel_button = button_box.button(QDialogButtonBox.StandardButton.Cancel)
 
         if start_button is not None:
-            start_button.setText("Start")
+            start_button.setText("対局開始")
 
         if cancel_button is not None:
-            cancel_button.setText("Cancel")
+            cancel_button.setText("キャンセル")
 
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
@@ -139,6 +141,8 @@ class MatchSettingDialog(QDialog):
         area.setWidgetResizable(True)
         content = QWidget()
         layout = QVBoxLayout(content)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
         area.setWidget(content)
         self.tabs.addTab(area, title)
         return area, layout
@@ -234,6 +238,7 @@ class MatchSettingDialog(QDialog):
         layout.addWidget(self.search_monitor_edit, 4, 3)
 
         self.search_error_label = self._wrapped_label()
+        typography(self.search_error_label, bold=True)
         layout.addWidget(self.search_error_label, 5, 0, 1, 4)
         return self.search_group
 
@@ -309,6 +314,7 @@ class MatchSettingDialog(QDialog):
         self.restart_mode_combo.addItem("自動", True)
         self.restart_limit_edit = QLineEdit("3")
         self.end_error_label = self._wrapped_label()
+        typography(self.end_error_label, bold=True)
         layout.addRow("千日手（同一局面4回）", self.repetition_adjudication_combo)
         layout.addRow(self.mutual_entry_check)
         layout.addRow("相入玉の継続手数", self.mutual_entry_plies_edit)
@@ -449,6 +455,7 @@ class MatchSettingDialog(QDialog):
         self.save_interrupted_check = QCheckBox("中断した対局も保存")
         self.autosave_hint = self._wrapped_label()
         self.autosave_error_label = self._wrapped_label()
+        typography(self.autosave_error_label, bold=True)
 
         layout.setColumnStretch(1, 1)
         layout.addWidget(self.auto_save_check, 0, 0, 1, 3)
@@ -724,14 +731,16 @@ class MatchSettingDialog(QDialog):
         try:
             self._get_end_settings()
         except SettingsInputError as exc:
-            self.end_error_label.setText(str(exc))
+            self.end_error_label.setText(f"入力エラー　{exc}")
             self._focus_setting(self.details_tab, exc.field)
+            self.details_tab.ensureWidgetVisible(self.end_error_label)
             return
         try:
             self._get_search_settings(self.time_settings.mode)
         except SettingsInputError as exc:
-            self.search_error_label.setText(str(exc))
+            self.search_error_label.setText(f"入力エラー　{exc}")
             self._focus_setting(self.basic_tab, exc.field)
+            self.basic_tab.ensureWidgetVisible(self.search_error_label)
             return
         if self.experimental_wdl_check.isChecked() or self.experimental_preset_check.isChecked():
             reason = self._experimental_problem()
@@ -862,7 +871,7 @@ class MatchSettingDialog(QDialog):
             self._invalid_autosave(choice, f"自動保存先を使用できません。\n{error}")
 
     def _invalid_autosave(self, choice: AutosaveSettings, reason: str) -> None:
-        self.autosave_error_label.setText(reason)
+        self.autosave_error_label.setText(f"保存先のエラー　{reason}")
         self._focus_setting(self.details_tab, self.save_dir_edit)
         if KifuDialogs(self).confirm("自動保存先を確認", reason, "今回だけ自動保存なしで開始"):
             self._match_autosave = replace(choice, enabled=False)

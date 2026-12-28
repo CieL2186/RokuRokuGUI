@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import QLineF, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QLineF, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -15,6 +15,7 @@ class BoardWidget(QWidget):
     """Draw board data and emit logical squares for pointer input."""
 
     square_clicked = Signal(str)
+    cancel_requested = Signal()
     BOARD_SIZE = geometry.BOARD_SIZE
 
     def __init__(self, parent: QWidget | None = None, *, images: BoardImages | None = None) -> None:
@@ -30,6 +31,10 @@ class BoardWidget(QWidget):
         self._board_pixmap = self._images.get("board/66board.png")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("盤面")
+        self._cursor_square = "6f"
+        self._keyboard_cursor = False
 
     def sizeHint(self) -> QSize:
         return QSize(geometry.BOARD_WIDTH, round(geometry.BOARD_HEIGHT))
@@ -44,7 +49,7 @@ class BoardWidget(QWidget):
             return self._display_transform
         return geometry.fit_transform(QRectF(self.rect()), geometry.BOARD_WIDTH, geometry.BOARD_HEIGHT)
 
-    def set_board(self, board: dict[str, str | None], *, debug: bool = True) -> None:
+    def set_board(self, board: dict[str, str | None], *, debug: bool = False) -> None:
         self._board = board.copy()
         if debug:
             print("board pieces =", {k: v for k, v in self._board.items() if v is not None})
@@ -114,8 +119,49 @@ class BoardWidget(QWidget):
             point = event.position()
             square = self.get_square_at_position(point.x(), point.y())
             if square is not None:
+                self._cursor_square = square
+                self._keyboard_cursor = False
+                self.update()
                 self.square_clicked.emit(square)
         super().mousePressEvent(event)
+
+    def event(self, event):
+        if (event.type() == QEvent.ShortcutOverride and self.input_enabled
+                and event.key() in (Qt.Key_Left, Qt.Key_Right)):
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        directions = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+        if not self.input_enabled:
+            return super().keyPressEvent(event)
+        if key in directions:
+            dx, dy = directions[key]
+            point = geometry.square_rect(self._cursor_square, self._flipped).center()
+            point += QPointF(dx * geometry.CELL_WIDTH, dy * geometry.CELL_HEIGHT)
+            self._cursor_square = geometry.square_at(point, self._flipped) or self._cursor_square
+            self._keyboard_cursor = True
+            self.setAccessibleDescription(self._cursor_square)
+            self.update()
+        elif key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            if not event.isAutoRepeat():
+                self.square_clicked.emit(self._cursor_square)
+        elif key == Qt.Key_Escape:
+            self.cancel_requested.emit()
+        else:
+            return super().keyPressEvent(event)
+        event.accept()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._keyboard_cursor = event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -130,6 +176,11 @@ class BoardWidget(QWidget):
             self._draw_selection(painter)
             self._draw_pieces(painter)
             self._draw_last_move(painter)
+            if self.hasFocus() and self._keyboard_cursor and self.input_enabled:
+                rect = geometry.square_rect(self._cursor_square, self._flipped)
+                painter.setPen(QPen(QColor("#182e33"), 3, Qt.DashLine))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRect(rect.adjusted(4, 4, -4, -4))
         painter.end()
         super().paintEvent(event)
 
@@ -171,6 +222,9 @@ class BoardWidget(QWidget):
             rect = geometry.square_rect(square, self._flipped)
             if rect is not None:
                 painter.fillRect(rect, QColor(100, 180, 255, 90))
+                painter.setPen(QPen(QColor("#235c88"), 1.5))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawRect(rect.adjusted(2, 2, -2, -2))
 
         if self._selected_square is not None:
             rect = geometry.square_rect(self._selected_square, self._flipped)

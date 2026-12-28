@@ -24,7 +24,7 @@ from source.controller.match_controller import GameState
 from source.core.move import Move
 from source.engine.search_info import CompleteInfoBuffer, SearchMailbox, SearchPosition
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
-from source.engine.usi_process import USIProcess
+from source.engine.engine_transport import AnalysisTransport
 from source.gui.kifu_dialogs import SaveChoice
 from source.gui.main_window import MainWindow
 from source.kifu.autosave import AutosaveSettings
@@ -176,8 +176,8 @@ def cycles(window, paths, material, root, trace, emit, count, use_material):
         wait(lambda: window._analysis is None and not ctrl.busy, "leave session and wait for thread")
         track_time(elapsed["leave_and_reap"], started)
         trace.check()
-        assert not trace.active and not ctrl._debounce.isActive() and not ctrl._reaper.isActive()
-        assert ctrl._thread is None and ctrl._worker is None and ctrl.pid is None
+        assert not trace.active and not ctrl._debounce.isActive()
+        assert ctrl._worker is None and ctrl.pid is None
         assert baseline_of(window) == original and SearchPosition.capture(live.match_controller.position) == live_position
         categories[path.name] += 1
         if (index + 1) % 10 == 0:
@@ -191,10 +191,10 @@ def cycles(window, paths, material, root, trace, emit, count, use_material):
 def flood(window, path, trace, emit):
     peaks, elapsed = Counter(), {}
     dropped = Counter()
-    offer, publish, start = CompleteInfoBuffer.offer, SearchMailbox.publish, USIProcess.start
+    offer, publish, wire = CompleteInfoBuffer.offer, SearchMailbox.publish, AnalysisTransport._wire
 
-    def observe_offer(buffer, text):
-        accepted = offer(buffer, text)
+    def observe_offer(buffer, text, **kwargs):
+        accepted = offer(buffer, text, **kwargs)
         peaks["coalesced_rows"] = max(peaks["coalesced_rows"], len(buffer._batch))
         return accepted
 
@@ -205,16 +205,15 @@ def flood(window, path, trace, emit):
         peaks["model_samples"] = max(peaks["model_samples"], len(retained))
         publish(mailbox, update)
 
-    def observe_start(process, *args, **kwargs):
-        def oversized(channel, limit):
-            assert channel == "stdout" and limit == 256 * 1024
-            dropped[channel] += 1
-        process.oversized_line.connect(oversized)
-        return start(process, *args, **kwargs)
+    def observe_wire(transport, direction, line, stamp):
+        if direction == "oversized":
+            assert line == "stdout"
+            dropped[line] += 1
+        wire(transport, direction, line, stamp)
 
     with (patch.object(CompleteInfoBuffer, "offer", observe_offer),
           patch.object(SearchMailbox, "publish", observe_publish),
-          patch.object(USIProcess, "start", observe_start)):
+          patch.object(AnalysisTransport, "_wire", observe_wire)):
         flood_waves(window, path, trace, emit, peaks, elapsed)
     assert peaks == {"gui_rows": 8, "converting_ranks": 8, "coalesced_rows": 8, "model_samples": 24}
     assert dropped == {"stdout": 10}
@@ -301,7 +300,7 @@ def failure_and_close(window, path, executable, trace):
     requested = perf_counter()
     window.close()
     wait(lambda: not window.isVisible() and not ctrl.busy and not panel.busy, "close during actual infinite search")
-    assert not any(timer.isActive() for timer in (ctrl._debounce, ctrl._reaper, window._search_timer,
+    assert not any(timer.isActive() for timer in (ctrl._debounce, window._search_timer,
                                                   window.clock_timer, window._close_retry))
     return dict(crashed_pid=pid, crash_reap_ms=round(crash_reap_ms, 2),
                 close_reap_ms=round((perf_counter() - requested) * 1000, 2))
@@ -358,5 +357,5 @@ if __name__ == "__main__":
     cli.add_argument("--material", type=lambda value: Path(value).resolve())
     cli.add_argument("--nnue", type=lambda value: Path(value).resolve())
     cli.add_argument("--cycles", type=int, default=120)
-    cli.add_argument("--affinity", type=lambda value: int(value, 0), default=0xfc00000)
+    cli.add_argument("--affinity", type=lambda value: int(value, 0), default=None)
     run(cli.parse_args())

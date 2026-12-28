@@ -7,6 +7,7 @@ from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QListWidget, QListWidgetItem, QWidget
 
 
+from source.gui.ui_style import RowDelegate, typography
 class MoveListWidget(QListWidget):
     """棋譜や指し手の一覧を表示するウィジェット。"""
 
@@ -17,6 +18,9 @@ class MoveListWidget(QListWidget):
         self._replay_ply_by_row: tuple[int | None, ...] = ()
         self._replay_row_by_ply: tuple[int, ...] = ()
         self.setAlternatingRowColors(True)
+        self.setItemDelegate(RowDelegate(self))
+        typography(self)
+        self.setAccessibleName("棋譜・選択中の局面")
         self.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
 
     def set_moves(self, moves: Iterable[tuple[str, str]]) -> None:
@@ -73,6 +77,7 @@ class MoveListWidget(QListWidget):
                     font = item.font()
                     font.setBold(True)
                     item.setFont(font)
+                    item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, "フェーズの区切り")
 
     def replay_ply_at(self, row: int) -> int | None:
         return self._replay_ply_by_row[row] if 0 <= row < len(self._replay_ply_by_row) else None

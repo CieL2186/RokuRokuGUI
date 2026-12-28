@@ -47,7 +47,9 @@ class DisplayTransform:
 
     def child(self, rect: QRectF) -> tuple[QRect, "DisplayTransform"]:
         mapped = self.map_rect(rect)
-        bounds = mapped.toAlignedRect()
+        # Ignore floating-point noise at integer edges before rounding outwards.
+        left, top, right, bottom = (round(edge, 9) for edge in mapped.getCoords())
+        bounds = QRectF(left, top, right - left, bottom - top).toAlignedRect()
         return bounds, DisplayTransform(self.scale, mapped.x() - bounds.x(), mapped.y() - bounds.y())
 
 

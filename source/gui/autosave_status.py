@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLayout
 
+from source.gui.ui_style import dialog_spacing, readout
 from source.gui.kifu_dialogs import KifuDialogs
 from source.gui.kifu_save_manager import AUTOSAVE_LIMIT
 
@@ -19,9 +20,14 @@ class AutosaveDetailsDialog(QDialog):
         self.setWindowTitle("棋譜自動保存の詳細")
         self.resize(670, 380)
         layout = QVBoxLayout(self)
-        self.text = QPlainTextEdit(readOnly=True)
+        dialog_spacing(layout)
+        self.text = QPlainTextEdit()
+        readout(self.text)
+        self.text.setAccessibleName("棋譜自動保存の履歴")
         layout.addWidget(self.text)
         self.failed_games = QComboBox()
+        self.failed_games.setAccessibleName("再試行する対局")
+        self.failed_games.currentTextChanged.connect(self.failed_games.setToolTip)
         layout.addWidget(self.failed_games)
         buttons = QHBoxLayout()
         self.retry_button = QPushButton("保存先を選んで再試行…")

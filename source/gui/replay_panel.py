@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import dialog_spacing, readout, typography
 from source.engine.search_limits import SEARCH_MODE_LABELS, SearchMode
 from source.gui.move_list_widget import MoveListWidget
 from source.kifu.ki2_diagnostics import Ki2AnnotationSection
@@ -220,15 +221,18 @@ class ReplayPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         header = QHBoxLayout()
-        header.addWidget(QLabel("棋譜閲覧"), 1)
+        self.names_label = QLabel()
+        self.names_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(self.names_label, 1)
         self.analysis_button = QPushButton("棋譜解析")
         header.addWidget(self.analysis_button)
         layout.addLayout(header)
-        self.names_label = QLabel()
-        self.names_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.turn_label = QLabel()
         self.result_label = QLabel()
-        for label in (self.names_label, self.turn_label, self.result_label):
+        typography(self.turn_label, bold=True)
+        typography(self.names_label, 13)
+        self.names_label.setTextFormat(Qt.TextFormat.PlainText)
+        for label in (self.turn_label, self.result_label):
             label.setTextFormat(Qt.TextFormat.PlainText)
             layout.addWidget(label)
         buttons = QGridLayout()
@@ -240,8 +244,10 @@ class ReplayPanel(QWidget):
         self.last_button = QPushButton("最終局面")
         self.return_button = QPushButton("対局画面へ")
         self.detail_button = QPushButton("対局情報…")
-        for index, button in enumerate((self.first_button, self.back_button, self.next_button,
-                                       self.last_button, self.return_button, self.detail_button)):
+        self.back_button.setToolTip("1手戻る（←）")
+        self.next_button.setToolTip("1手進む（→）")
+        for index, button in enumerate((self.first_button, self.last_button, self.back_button,
+                                       self.next_button, self.return_button, self.detail_button)):
             buttons.addWidget(button, index // 2, index % 2)
         self.move_list = MoveListWidget(follow_selection_on_resize=True)
         self.move_list.setUniformItemSizes(True)
@@ -297,7 +303,11 @@ class ReplayPanel(QWidget):
             progress = f"通算 {ply} / {total}手\n配置完了・対局0手"
         else:
             progress = f"通算 {ply} / {total}手\n対局 {session.phase_ply} / {total - placement_plies}手"
-        self.turn_label.setText(f"手番：{_SIDE[session.frame.side_to_move]}　{progress}")
+        side = session.frame.side_to_move
+        marker = "▲" if side == "black" else "△"
+        self.turn_label.setText(f"{marker} {_SIDE[side]}番　{progress}")
+        result = _record_result(session.prepared.record.result)
+        self.result_label.setText(f"{'最終局面' if ply == total else '閲覧中'}　記録結果：{result}")
         for button in (self.first_button, self.back_button):
             button.setEnabled(ply > 0)
         for button in (self.next_button, self.last_button):
@@ -318,6 +328,7 @@ class ReplayPanel(QWidget):
         self._update_names()
 
     def _update_names(self) -> None:
+        self.names_label.setToolTip(self._player_names)
         text = self.names_label.fontMetrics().elidedText(
             self._player_names, Qt.TextElideMode.ElideRight, self.names_label.width(),
         )
@@ -330,8 +341,9 @@ class ReplayPanel(QWidget):
         dialog.setWindowTitle("対局情報")
         dialog.resize(560, 480)
         layout = QVBoxLayout(dialog)
+        dialog_spacing(layout)
         details = QPlainTextEdit(dialog)
-        details.setReadOnly(True)
+        readout(details)
         details.setPlainText(detail_text(self._source))
         layout.addWidget(details)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)

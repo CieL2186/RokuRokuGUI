@@ -71,14 +71,22 @@ class PVConversion:
 
     def _convert(self, requests: dict[Row, PVRequest], cancel: Event) -> dict[Row, PrincipalVariation]:
         results = {}
+        # Several ranks may carry the same PV. Share only immutable notation within this job.
+        notation: dict[PVRequest, PrincipalVariation] = {}
         for row, request in requests.items():
             if cancel.is_set():
                 break
+            if request in notation:
+                results[row] = notation[request]
+                continue
             try:
                 converted = self._formatter(request.context, request.tokens, truncated=request.truncated,
                                             cancelled=cancel.is_set)
             except Exception:
                 converted = PrincipalVariation((), (), "PVの変換中にエラーが発生しました。元のUSIを確認してください。")
+            else:
+                if converted is not None:
+                    notation[request] = converted
             if converted is not None:
                 results[row] = converted
         return results

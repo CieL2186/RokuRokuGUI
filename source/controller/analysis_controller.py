@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from source.engine.ai_worker import AIWorker, AnalysisCapabilities, EngineSearch, EngineTimeouts
 from source.engine.analysis_files import AnalysisFiles
@@ -92,7 +92,6 @@ class AnalysisController(QObject):
         self._restart_after_reap = False
         self._error: str | None = None
 
-        self._thread: QThread | None = None
         self._worker: AIWorker | None = None
         self._closing: Event | None = None
         self._pid: int | None = None
@@ -102,10 +101,6 @@ class AnalysisController(QObject):
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(debounce_ms)
         self._debounce.timeout.connect(self._advance)
-        self._reaper = QTimer(self)
-        self._reaper.setSingleShot(True)
-        self._reaper.setInterval(1)
-        self._reaper.timeout.connect(self._reap_thread)
 
     @property
     def state(self) -> AnalysisState:
@@ -113,7 +108,7 @@ class AnalysisController(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._thread is not None
+        return self._worker is not None
 
     @property
     def is_open(self) -> bool:
@@ -240,15 +235,12 @@ class AnalysisController(QObject):
         self._engine_generation += 1
         self._engine_run_id = uuid4().hex
         self._closing = Event()
-        self._thread = QThread(self)
         self._worker = AIWorker(
             "analysis", self._engine.path, arguments=self._engine.arguments,
             timeouts=self._timeouts, closing_requested=self._closing, analysis_multipv=self._settings.multipv,
             identify_files=self._identify_files, required_files=self._required_files,
             enable_wdl=self._enable_wdl,
         )
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.start)
         self._search_requested.connect(self._worker.search)
         self._stop_requested.connect(self._worker.pause_search)
         self._shutdown_requested.connect(self._worker.shutdown)
@@ -257,10 +249,8 @@ class AnalysisController(QObject):
         self._worker.pause_completed.connect(self._on_stopped)
         self._worker.search_rejected.connect(self._on_rejected)
         self._worker.error.connect(self._on_error)
-        self._worker.finished.connect(self._thread.quit)
-        self._thread.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._reap_thread)
-        self._thread.start()
+        self._worker.finished.connect(self._on_engine_reaped)
+        self._worker.start_analysis(self._engine_generation)
         self._set_state(AnalysisState.STARTING)
 
     def _shutdown_engine(self, state: AnalysisState = AnalysisState.CLOSING) -> None:
@@ -303,7 +293,8 @@ class AnalysisController(QObject):
             request, self._target.position_command, go, timeout,
             cancellation=self._active.cancellation, info_mailbox=self._active.mailbox,
         ))
-        self._set_state(AnalysisState.SEARCHING)
+        if not self._closing.is_set():
+            self._set_state(AnalysisState.SEARCHING)
 
     def _cancel_search(self, *, keep_result: bool = False) -> None:
         if self._active is None or self._stop is not None or self._closing is None or self._closing.is_set():
@@ -314,7 +305,8 @@ class AnalysisController(QObject):
             self._result = AnalysisResult(self._active.request, SearchUpdate(update.snapshot))
         self._stop = SearchStop(self._active.request, self._active.request.search_id)
         self._stop_requested.emit(self._stop)
-        self._set_state(AnalysisState.STOPPING)
+        if self._stop is not None and not self._closing.is_set():
+            self._set_state(AnalysisState.STOPPING)
 
     def _is_current(self, request: AnalysisSearchRequest) -> bool:
         return (request.session_id == self._session_id and request.engine_generation == self._engine_generation
@@ -366,14 +358,11 @@ class AnalysisController(QObject):
         self._shutdown_engine(AnalysisState.FAILED)
 
     @Slot()
-    def _reap_thread(self) -> None:
-        if self._thread is None:
+    def _on_engine_reaped(self) -> None:
+        if self.sender() is not self._worker:
             return
-        if not self._thread.wait(0):
-            self._reaper.start()
-            return
-        self._thread.deleteLater()
-        self._thread = self._worker = self._closing = None
+        self._worker.deleteLater()
+        self._worker = self._closing = None
         self._pid = self._identity = self._capabilities = None
         self._active = self._stop = None
         if self._restart_after_reap:

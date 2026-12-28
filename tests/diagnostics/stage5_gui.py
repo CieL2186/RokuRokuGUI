@@ -19,10 +19,9 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from source.core.move import Move
 from source.core.position import Position
 from source.controller.game_controller import AIPlayer
-from source.engine.ai_worker import AIWorker
 from source.engine.search_limits import SearchMode
 from source.engine.usi_parser import move_from_usi
-from source.engine.usi_process import USIProcess
+from source.engine.match_transport import MatchTransport
 from source.gui.main_window import MainWindow
 from stage4_runtime import process_memory, same_process, thread_counts
 
@@ -61,9 +60,7 @@ class Run:
 
     def instrument(self):
         run = self
-        send, stdout = USIProcess.send_line, AIWorker._on_stdout
-        started = AIWorker._on_started
-        bestmove = AIWorker._on_bestmove
+        original_wire = MatchTransport._wire
         start_turn = AIPlayer.start_turn
 
         def start_turn_hook(player, request):
@@ -74,54 +71,42 @@ class Run:
             key = (request.match_id, request.search_id, request.side)
             run.expected[key] = dict(expected_position=position, ply_before=len(history),
                                      phase=run.match.position.get_phase())
-            thread_id = id(player._thread)
+            thread_id = id(player._worker._transport)
             assert run.thread_ids.setdefault((request.match_id, request.side), thread_id) == thread_id
             assert not run.controller._awaiting_ready
             return start_turn(player, request)
 
-        def started_hook(worker):
-            pid = worker._process.process_id
-            identity = process_memory(pid)
-            assert identity is not None, pid
-            run.pids[pid] = identity["created_100ns"]
-            run.emit("process", side=worker.side, pid=pid, **identity)
-            return started(worker)
+        def wire(transport, direction, line, stamp):
+            pid = transport.process_id
+            side = transport.side
+            if direction == ">":
+                if line == "usi":
+                    identity = process_memory(pid)
+                    assert identity is not None, pid
+                    run.pids[pid] = identity["created_100ns"]
+                    run.emit("process", side=side, pid=pid, **identity)
+                run.emit("send", side=side, pid=pid, command=line, ok=True)
+                if line.startswith("position "):
+                    transport.stage5_position = line
+                elif line.startswith("go "):
+                    active = transport._active
+                    key = (active.key.request_id, active.key.search_id, side)
+                    run.searches[key] = dict(go=line, position=transport.stage5_position,
+                                             timeout_ms=active.timeout_ms, sent_ns=stamp, pid=pid,
+                                             **run.expected[key])
+                    transport.stage5_search = run.searches[key]
+            elif direction == "<":
+                row = getattr(transport, "stage5_search", None)
+                if row and "bestmove_ns" not in row and line.startswith("info "):
+                    for field, value in re.findall(r"\b(nodes|time) (\d+)", line.split(" string ", 1)[0]):
+                        row[field] = int(value)
+                if row and line.startswith("bestmove "):
+                    row.update(bestmove_ns=stamp, bestmove=line.removeprefix("bestmove "))
+                run.emit("receive", side=side, line=line)
+            original_wire(transport, direction, line, stamp)
 
-        def send_hook(process, command):
-            ok = send(process, command)
-            sent_ns = time.perf_counter_ns()
-            worker = process.parent()
-            active = worker._active_search
-            pid = worker._process.process_id if worker._process else None
-            run.emit("send", side=worker.side, pid=pid, command=command, ok=ok)
-            if ok and command.startswith("go "):
-                request = active.request
-                key = (request.match_id, request.search_id, request.side)
-                run.searches[key] = dict(go=command, position=active.position_command,
-                                         timeout_ms=active.response_timeout_ms, sent_ns=sent_ns,
-                                         pid=pid, **run.expected[key])
-                worker.stage5_search = run.searches[key]
-            return ok
-
-        def stdout_hook(worker, line):
-            row = getattr(worker, "stage5_search", None)
-            if row and "bestmove_ns" not in row and line.startswith("info "):
-                for field, value in re.findall(r"\b(nodes|time) (\d+)", line.split(" string ", 1)[0]):
-                    row[field] = int(value)
-            run.emit("receive", side=worker.side, line=line)
-            return stdout(worker, line)
-
-        def bestmove_hook(worker, line):
-            row = getattr(worker, "stage5_search", None)
-            if row is not None:
-                row.update(bestmove_ns=time.perf_counter_ns(), bestmove=line)
-            return bestmove(worker, line)
-
-        AIWorker._on_started = started_hook
         AIPlayer.start_turn = start_turn_hook
-        USIProcess.send_line = send_hook
-        AIWorker._on_stdout = stdout_hook
-        AIWorker._on_bestmove = bestmove_hook
+        MatchTransport._wire = wire
 
         move_callback = self.match.on_move_played
         status_callback = self.match.on_status_changed
@@ -343,10 +328,10 @@ def cases(run, case):
         history = [m.to_usi() for m in match.position.get_move_history()]
         board, hands = match.position.get_board(), match.position.get_hands()
         engine = run.controller._engines["white"]
-        thread = engine._thread
+        thread = engine._worker._transport
         run.until(4)
         run.window._on_undo_clicked()
-        assert run.ply == 2 and engine._thread is thread
+        assert run.ply == 2 and engine._worker._transport is thread
         assert match.match_clock.snapshot_remaining() == balance
         assert [m.to_usi() for m in match.position.get_move_history()] == history
         assert match.position.get_board() == board and match.position.get_hands() == hands

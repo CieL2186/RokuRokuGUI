@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSplitter, QTabWidget, QTableView, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import ElidedLabel, dialog_spacing, readout, result_table, typography
 from source.controller.record_analysis_controller import RecordAnalysisController, RecordAnalysisState
 from source.engine.search_info import CentipawnScore, MateScore, SearchContext, SearchEngine
 from source.engine.search_limits import AnalysisSearchMode
@@ -43,8 +44,8 @@ _STATES = {
     RecordAnalysisState.FAILED: "解析を中断しました",
     RecordAnalysisState.CLOSING: "終了処理中",
 }
-_LEGEND = "△ 下限　▽ 上限　◆ 詰み　○ 未取得　· 未解析　× 失敗　□ 対象外　矢印 表示範囲外"
-_WDL_LEGEND = "◆ 探索判定　◇ 試験的推定　○ WDL未取得　· 未解析　× 失敗　□ 対象外　／ 探索不可"
+_LEGEND = "△下限 ▽上限 ◆詰み ○未取得 ·未解析 ×失敗 □対象外 矢印は表示範囲外"
+_WDL_LEGEND = "◆ 探索判定 ◇ 試験的推定 ○ WDL未取得 · 未解析 × 失敗 □ 対象外 ／ 探索不可"
 _LIMIT_TEXT = {
     AnalysisSearchMode.MOVETIME: "{:,} ms",
     AnalysisSearchMode.DEPTH: "深さ {:,}",
@@ -198,8 +199,9 @@ class RecordAnalysisPanel(QWidget):
         self._pv_timer.timeout.connect(self._show_details)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 3, 8, 3)
-        layout.setSpacing(3)
+        # Leave room for the board at 1100 × 620, including the command bar.
+        layout.setContentsMargins(8, 1, 8, 1)
+        layout.setSpacing(1)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.start_button = QPushButton("開始…")
@@ -218,7 +220,8 @@ class RecordAnalysisPanel(QWidget):
         self.progress.setFormat("%v / %m局面")
         actions.addWidget(self.progress, 1)
         actions.addWidget(self.close_button)
-        self.summary = QLabel()
+        self.summary = ElidedLabel()
+        typography(self.summary, 13, bold=True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.summary)
@@ -226,7 +229,8 @@ class RecordAnalysisPanel(QWidget):
         self.save_button = QPushButton("解析結果を保存…")
         self.load_button = QPushButton("解析結果を読み込む…")
         self.cancel_io_button = QPushButton("ファイル処理を取消")
-        self.archive_status = QLabel()
+        self.archive_status = ElidedLabel()
+        typography(self.archive_status, 13)
         self.archive_status.setTextFormat(Qt.TextFormat.PlainText)
         self.archive_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.save_button.clicked.connect(self.save_requested)
@@ -242,13 +246,17 @@ class RecordAnalysisPanel(QWidget):
         layout.addWidget(self.tabs, 1)
         graph_page = QWidget()
         graph_layout = QVBoxLayout(graph_page)
-        graph_layout.setContentsMargins(3, 2, 3, 2)
+        graph_layout.setContentsMargins(3, 0, 3, 0)
         graph_layout.setSpacing(2)
-        graph_controls = QHBoxLayout()
-        self.graph_legend = QLabel(_LEGEND)
+        self.graph_controls = QWidget()
+        graph_controls = QHBoxLayout(self.graph_controls)
+        graph_controls.setContentsMargins(0, 0, 0, 0)
+        graph_controls.setSpacing(4)
+        self.graph_legend = ElidedLabel(_LEGEND)
+        typography(self.graph_legend, 13)
         self.graph_legend.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.graph_legend.setToolTip(_LEGEND)
-        graph_controls.addWidget(self.graph_legend, 1)
+        graph_layout.addWidget(self.graph_legend)
         self.graph_mode = graph_mode_control()
         self.graph_mode.currentIndexChanged.connect(self._set_graph_mode)
         graph_controls.addWidget(self.graph_mode)
@@ -257,7 +265,7 @@ class RecordAnalysisPanel(QWidget):
         self.expand_button.clicked.connect(self.expand)
         graph_controls.addWidget(self.axis)
         graph_controls.addWidget(self.expand_button)
-        graph_layout.addLayout(graph_controls)
+        self.tabs.setCornerWidget(self.graph_controls)
         self.graph = RecordAnalysisGraph()
         self.graph.seek_requested.connect(self.seek_requested)
         graph_layout.addWidget(self.graph, 1)
@@ -271,12 +279,16 @@ class RecordAnalysisPanel(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
+        result_table(self.table)
+        self.table.setAccessibleName("棋譜解析の局面別結果")
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         for column, width in enumerate((135, 105, 90, 132, 48, 102, 100, 84)):
             self.table.setColumnWidth(column, width)
         self.table.horizontalHeader().moveSection(7, 4)
         self.table.selectionModel().currentRowChanged.connect(self._row_changed)
         self.details = QPlainTextEdit()
-        self.details.setReadOnly(True)
+        readout(self.details)
         self.details.setAccessibleName("選択局面の探索結果と日本語PV")
         results.addWidget(self.table)
         results.addWidget(self.details)
@@ -334,10 +346,13 @@ class RecordAnalysisPanel(QWidget):
         dialog.setWindowTitle("棋譜解析の評価値グラフ")
         dialog.resize(840, 450)
         layout = QVBoxLayout(dialog)
+        dialog_spacing(layout)
         header = QHBoxLayout()
         self._expanded_legend = QLabel()
-        self._expanded_legend.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        header.addWidget(self._expanded_legend, 1)
+        self._expanded_legend.setWordWrap(True)
+        typography(self._expanded_legend, 13)
+        self._expanded_legend.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self._expanded_legend)
         self._expanded_mode = graph_mode_control()
         self._expanded_mode.currentIndexChanged.connect(self._set_graph_mode)
         header.addWidget(self._expanded_mode)
@@ -365,6 +380,7 @@ class RecordAnalysisPanel(QWidget):
             self.seek_requested.emit(current.row())
 
     def _tab_changed(self, index: int) -> None:
+        self.graph_controls.setVisible(index == 0)
         if index == 1 and self.table.currentIndex().isValid():
             self.table.scrollTo(self.table.currentIndex(), QAbstractItemView.ScrollHint.PositionAtCenter)
         self._show_details()
@@ -414,12 +430,15 @@ class RecordAnalysisPanel(QWidget):
                            PositionAnalysisStatus.FAILED, PositionAnalysisStatus.UNAVAILABLE):
                 summary += f"　{_STATUS[status]} {analysis.count(status)}"
             settings = analysis.settings
+            first, last = analysis.plies[0], analysis.plies[-1]
+            summary += f"　範囲 {first}〜{last}手"
             profile = controller.engine_profile
             summary += f"　{_LIMIT_TEXT[settings.mode].format(settings.value)}"
             summary += f"・{profile[1] if profile is not None else settings.multipv}候補"
         if controller.error:
             summary = f"{controller.error}　{summary}"
         self.summary.setText(summary)
+        self.progress.setAccessibleName(f"棋譜解析　{summary}")
         self.summary.setToolTip(summary)
         self._update_graphs()
         self._show_details()

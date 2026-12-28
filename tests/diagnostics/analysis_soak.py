@@ -29,7 +29,7 @@ from PySide6.QtWidgets import QApplication
 from qt_test_support import destroy_widgets, run_events_for, wait_for_qt
 from source.controller.analysis_controller import AnalysisEngine, AnalysisState
 from source.core.move import Move
-from source.engine.ai_worker import AIWorker
+from source.engine.engine_transport import AnalysisTransport
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
 from source.gui.kifu_dialogs import SaveChoice
 from source.gui.main_window import MainWindow
@@ -85,14 +85,14 @@ class ProtocolTrace:
         self.last_go = None
 
     def started(self, worker):
-        pid = worker._process.process_id
+        pid = worker.process_id
         sample = process_memory(pid)
         assert sample is not None, pid
         self.processes[pid] = sample["created_100ns"]
         self.emit("engine_started", pid=pid)
 
     def sent(self, worker, command):
-        pid = worker._process.process_id
+        pid = worker.process_id
         if command.startswith("position "):
             if pid in self.active:
                 self.errors.append("position arrived before the prior bestmove")
@@ -120,7 +120,7 @@ class ProtocolTrace:
         if line.startswith("info "):
             self.counts["info"] += 1
         elif line.startswith("bestmove "):
-            pid = worker._process.process_id
+            pid = worker.process_id
             if pid not in self.active:
                 self.errors.append("bestmove had no matching search")
             stopped = self.active.pop(pid, None)
@@ -132,29 +132,18 @@ class ProtocolTrace:
 
 
 def observed_workers(trace):
-    original_start, original_send, original_read = AIWorker._on_started, AIWorker._send, AIWorker._on_stdout
+    original = AnalysisTransport._wire
 
-    def started(worker):
-        if worker.side == "analysis":
-            trace.started(worker)
-        return original_start(worker)
+    def wire(transport, direction, line, stamp):
+        if direction == ">":
+            if line == "usi":
+                trace.started(transport)
+            trace.sent(transport, line)
+        elif direction == "<":
+            trace.received(transport, line)
+        original(transport, direction, line, stamp)
 
-    def send(worker, command, **kwargs):
-        result = original_send(worker, command, **kwargs)
-        if result and worker.side == "analysis":
-            trace.sent(worker, command)
-        return result
-
-    def read(worker, line):
-        if worker.side == "analysis":
-            trace.received(worker, line)
-        return original_read(worker, line)
-
-    stack = ExitStack()
-    stack.enter_context(patch.object(AIWorker, "_on_started", started))
-    stack.enter_context(patch.object(AIWorker, "_send", send))
-    stack.enter_context(patch.object(AIWorker, "_on_stdout", read))
-    return stack
+    return patch.object(AnalysisTransport, "_wire", wire)
 
 
 def wait(predicate, description, seconds=12):
@@ -308,7 +297,7 @@ def run(args, log):
     timings = {name: Counter() for name in ("qt_tick", "seek_to_go", "seek_to_info", "preview_stop", "explicit_stop")}
     emit("configuration", scenarios=args.case, seconds=args.seconds, affinity=args.affinity, qt=qVersion(),
          pid=os.getpid(), engine=str(args.engine), engine_sha256=hash_file(args.engine),
-         eval_sha256=hash_file(args.engine.parent / "eval/nn.bin"), sample_interval=5, tick_ms=25)
+         eval_sha256=hash_file(args.engine.parent / "eval/nn.bin") if (args.engine.parent / "eval/nn.bin").is_file() else None, sample_interval=5, tick_ms=25)
     error = []
     with TemporaryDirectory(prefix="roku-analysis-soak-") as directory, observed_workers(trace):
         root = Path(directory)
@@ -430,7 +419,7 @@ def run(args, log):
         window.close()
         wait(lambda: not window.isVisible() and not controller.busy and not window.analysis_panel.busy,
              "close window and both worker types")
-        assert not any(timer.isActive() for timer in (controller._debounce, controller._reaper, window._search_timer,
+        assert not any(timer.isActive() for timer in (controller._debounce, window._search_timer,
                                                       window.clock_timer, window._close_retry))
         survivors = [pid for pid, creation in trace.processes.items() if same_process(pid, creation) is not None]
         trace.check()
@@ -438,7 +427,7 @@ def run(args, log):
         destroy_widgets(window, window.debug_window)
         run_events_for(50)
         relevant_threads = [thread.name for thread in python_threads()
-                            if thread.name.startswith(("analysis-pv-notation", "pv-notation", "ki2-replay", "ki2-save"))]
+                            if thread.name.startswith(("analysis-pv-notation", "pv-notation", "ki2-replay", "ki2-save", "usi-"))]
         assert not relevant_threads, relevant_threads
         emit("summary", seconds=elapsed, operations=dict(operations.counts), protocol=dict(trace.counts),
              timings={name: distribution(hist) for name, hist in timings.items()},

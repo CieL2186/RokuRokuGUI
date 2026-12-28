@@ -21,7 +21,7 @@ from stage4_runtime import process_memory
 from PySide6.QtWidgets import QApplication
 from qt_test_support import run_events_for
 from source.controller.analysis_controller import AnalysisEngine
-from source.engine import ai_worker, analysis_files
+from source.engine import engine_transport, analysis_files
 from source.engine.search_info import CentipawnScore
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
 from source.engine.usi_parser import ScoreBound, SearchProgress, USIParser
@@ -203,7 +203,7 @@ def fingerprint(args):
             counts.append(row)
         return result
 
-    with patch.object(analysis_files, "file_sha256", measured), patch.object(ai_worker, "file_sha256", measured), \
+    with patch.object(analysis_files, "file_sha256", measured), patch.object(engine_transport, "file_sha256", measured), \
             window_scope(args.out / "fingerprint.ini") as window:
         replay = open_file(window, kifu)
         batch = window.record_analysis_controller

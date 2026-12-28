@@ -15,7 +15,7 @@ from threading import enumerate as python_threads
 from time import perf_counter
 from unittest.mock import patch
 
-from real_wdl_gui import AIWorker, QApplication, MainWindow, QSettings, QTimer, inspect_trace, is_running, require
+from real_wdl_gui import MatchTransport, QApplication, MainWindow, QSettings, QTimer, inspect_trace, is_running, require
 from stage4_runtime import process_memory, thread_counts
 
 from PySide6.QtCore import Qt
@@ -119,21 +119,18 @@ class Condition:
         self.outputs[event.key] = result.destination
 
     def install(self, stack):
-        original_send, original_receive = AIWorker._send, AIWorker._on_stdout
+        original_wire = MatchTransport._wire
         original_save, original_move = self.game._on_autosave, self.match.on_move_played
 
-        def send(worker, line, **kwargs):
-            pid = worker._process.process_id
-            if line == "usi":
+        def wire(transport, direction, line, clock_ns):
+            pid = transport.process_id
+            if direction == ">" and line == "usi":
                 self.live_pids.add(pid)
-            elif line == "quit" and (info := process_memory(pid)) is not None:
+            elif direction == ">" and line == "quit" and (info := process_memory(pid)) is not None:
                 self.engines_cpu[info["created_100ns"]] = info["cpu_100ns"]
-            self.trace.append((perf_counter(), worker.side, pid, ">", line))
-            return original_send(worker, line, **kwargs)
-
-        def receive(worker, line):
-            self.trace.append((perf_counter(), worker.side, worker._process.process_id, "<", line))
-            return original_receive(worker, line)
+            if direction in ("<", ">"):
+                self.trace.append((clock_ns / 1e9, transport.side, pid, direction, line))
+            original_wire(transport, direction, line, clock_ns)
 
         def save(event):
             assert event.key not in self.captures
@@ -145,8 +142,7 @@ class Condition:
             self.commits.append((perf_counter(), side, move, remaining))
             return original_move(side, move)
 
-        stack.enter_context(patch.object(AIWorker, "_send", send))
-        stack.enter_context(patch.object(AIWorker, "_on_stdout", receive))
+        stack.enter_context(patch.object(MatchTransport, "_wire", wire))
         stack.enter_context(patch.object(self.game, "_on_autosave", save))
         stack.enter_context(patch.object(self.match, "on_move_played", move_played))
         stack.enter_context(patch.object(USIParser, "parse_info",
@@ -377,7 +373,7 @@ class Condition:
         assert not any((self.captures, self.outputs, self.live_pids, tuple(self.records.iterdir())))
         timers = [timer.objectName() or type(timer.parent()).__name__
                   for timer in self.window.findChildren(QTimer) if timer.isActive()]
-        workers = [t.name for t in python_threads() if t.name.startswith(("ki2-save", "pv-notation", "autosave-"))]
+        workers = [t.name for t in python_threads() if t.name.startswith(("ki2-save", "pv-notation", "autosave-", "usi-"))]
         assert not timers and not workers, (timers, workers)
         assert self.totals["unexpected_evaluation_missing"] == 0, self.totals
         summary = {"seconds": round(perf_counter() - self.started, 3), "requested_seconds": seconds,

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QDialog, QFileDialog, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import dialog_spacing, readout
 from source.kifu.ki2_writer import Ki2OutputFormat, PlacementOutputFormat, SaveFormat
 
 
@@ -167,8 +168,9 @@ class KifuDialogs:
         dialog.setWindowTitle(title)
         dialog.resize(540, 320)
         layout = QVBoxLayout(dialog)
+        dialog_spacing(layout)
         text = QPlainTextEdit()
-        text.setReadOnly(True)
+        readout(text)
         text.setPlainText(detail)
         layout.addWidget(text)
         close = QPushButton("閉じる")

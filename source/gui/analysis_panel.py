@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QSignalBlocker, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QHeaderView, QHBoxLayout, QLabel, QPlainTextEdit,
+    QAbstractItemView, QDialog, QDialogButtonBox, QHeaderView, QHBoxLayout, QPlainTextEdit,
     QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from source.gui.ui_style import ElidedLabel, dialog_spacing, readout, result_table, typography
 from source.controller.analysis_controller import AnalysisState
 from source.engine.ai_worker import AnalysisCapabilities
 from source.engine.search_info import RankedSearchResult, SearchProgress, SearchSnapshot
@@ -73,7 +74,8 @@ class AnalysisPanel(QWidget):
         layout.setSpacing(4)
         toolbar = QHBoxLayout()
         layout.addLayout(toolbar)
-        self.status = QLabel(self)
+        self.status = ElidedLabel(self)
+        typography(self.status, bold=True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(self.status, 1)
@@ -92,19 +94,20 @@ class AnalysisPanel(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setAlternatingRowColors(True)
-        self.table.setWordWrap(False)
+        result_table(self.table)
         self.table.verticalHeader().hide()
         for column in range(4):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setMinimumHeight(75)
+        self.table.setAccessibleName("AI検討の候補手と読み筋")
+        self.table.setAccessibleDescription("候補を選んで「読み筋を見る」でPVを再生")
         layout.addWidget(self.table, 1)
 
         footer = QHBoxLayout()
         layout.addLayout(footer)
-        self.stats = QLabel(self)
+        self.stats = ElidedLabel(self)
         self.stats.setTextFormat(Qt.TextFormat.PlainText)
         self.stats.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.stats, 1)
@@ -153,7 +156,7 @@ class AnalysisPanel(QWidget):
         status = ("エンジン回収中…" if ending else "PV再生中・起点の候補" if previewing
                   else error or blocked or _STATUS[state])
         if shown is not None:
-            status += f"　｜　{engine_name(shown.context.engine)}"
+            status += f"　｜　{search_root_text(shown.context)}　｜　{engine_name(shown.context.engine)}"
         self.status.setText(status)
         self.status.setToolTip(status)
         self.start_button.setEnabled(not ending and not previewing and blocked is None
@@ -254,12 +257,13 @@ class AnalysisPanel(QWidget):
             return ""
         depth = sample.info.progress
         wdl = sample.black_wdl if sample is candidate.latest_wdl else None
-        lines = [f"第{candidate.rank}候補　{score_text(sample.black_score)}", wdl_text(wdl)]
+        context = self._snapshot.context
+        lines = [f"第{candidate.rank}候補　{score_text(sample.black_score)}", wdl_text(wdl),
+                 f"読み筋の起点　{search_root_text(context)}", *_pv_lines(self._converted.get(candidate.rank))]
         if wdl is not None:
-            context = self._snapshot.context
-            lines.extend((wdl_source_text(wdl, context.engine), f"読み筋の起点　{search_root_text(context)}"))
+            lines.append(wdl_source_text(wdl, context.engine))
         lines.extend((f"深さ {_number(depth.depth)}　選択深さ {_number(depth.seldepth)}", _statistics(depth),
-                      *_pv_lines(self._converted.get(candidate.rank)), "", "探索全体", _statistics(self._snapshot.progress),
+                      "", "探索全体", _statistics(self._snapshot.progress),
                       "", "元のUSI"))
         rows = (sample.info, candidate.latest_score.info if candidate.latest_score else None,
                 candidate.latest_pv.info if candidate.latest_pv else None, self._snapshot.latest_progress_info)
@@ -274,8 +278,9 @@ class AnalysisPanel(QWidget):
         dialog.setWindowTitle("AI検討の探索詳細")
         dialog.resize(660, 380)
         layout = QVBoxLayout(dialog)
+        dialog_spacing(layout)
         details = QPlainTextEdit(dialog)
-        details.setReadOnly(True)
+        readout(details)
         details.setPlainText(text)
         layout.addWidget(details)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)

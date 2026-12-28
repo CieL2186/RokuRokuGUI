@@ -6,12 +6,12 @@ from threading import Event
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from source.controller.analysis_controller import AnalysisEngine
 from source.controller.record_analysis_controller import RecordAnalysisController, RecordAnalysisState
 from source.engine.ai_worker import EngineTimeouts
+from source.engine.usi_transport import Kind
 from source.engine.search_info import CentipawnScore, MateScore, SearchInfoAccumulator, SearchUpdate
 from source.engine.search_limits import AnalysisSearchMode, AnalysisSearchSettings
 from source.engine.usi_parser import ScoreBound, USIParser, move_from_usi
@@ -20,7 +20,7 @@ from source.kifu.record_analysis import (
     PositionAnalysis, PositionAnalysisStatus, RecordAnalysis, RecordAnalysisRange, RecordAnalysisScope,
 )
 from source.kifu.replay import ReplayCancelled, ReplaySession, prepare_replay
-from qt_test_support import run_events_for, wait_for_qt
+from qt_test_support import run_events_for, wait_for_qt, wait_for_transport_event
 from test_analysis_controller import ENABLE_WDL, FIXTURE, MULTIPV, target
 from test_analysis_session import HISTORY, MATE_HISTORY, context, history_replay, old_replay
 from test_ki2_reader import standard_document
@@ -249,11 +249,9 @@ class RecordAnalysisControllerTest(unittest.TestCase):
     def test_stop_wins_over_completed_reply_that_is_still_queued(self):
         self.open(mode="race", selection=between(12, 13))
         self.wait(lambda: bool(self.commands("go ")))
-        completed = Event()
-        worker = self.controller._search._worker
-        worker.analysis_finished.connect(lambda _: completed.set(), Qt.ConnectionType.DirectConnection)
+        transport = self.controller._search._worker._transport
         self.gate.touch()
-        self.assertTrue(completed.wait(3))
+        self.assertTrue(wait_for_transport_event(transport, Kind.BESTMOVE, 3))
         self.controller.stop()
         self.wait(lambda: self.controller.state is RecordAnalysisState.PAUSED)
         self.assertEqual(self.controller.analysis.processed_count, 0)

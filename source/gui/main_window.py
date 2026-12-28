@@ -5,8 +5,8 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QFont, QKeySequence
+from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent, QFont, QKeySequence, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -17,9 +17,11 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -56,12 +58,14 @@ from source.gui.replay_panel import ReplayPanel
 from source.gui.replay_preparation import ReplayPreparation
 from source.gui.evaluation_graph import EvaluationGraphData, GraphData, WinRateGraphData
 from source.gui.search_info_panel import SearchInfoPanel
+from source.gui.seat_info import accent
 from source.core.move import Move
 from source.kifu.ki2_diagnostics import Ki2ReadCancelled, Ki2SaveError
 from source.kifu.file_identity import inspect_target
 from source.kifu.ki2_reader import Ki2LoadResult
 from source.kifu.autosave import AutosaveSettings
 from source.kifu.live_record import CapturedGameRecord, CapturedPlacementRecord
+from source.kifu.model import PlayerKind
 from source.kifu.placement_file import PlacementLoadResult
 from source.kifu.record_analysis import RecordAnalysis
 from source.kifu.record_analysis_file import RecordAnalysisArchive
@@ -109,7 +113,7 @@ class MainWindow(QMainWindow):
     def __init__(self, *, kifu_settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle("66将棋GUI")
-        self.resize(1120, 720)
+        self.resize(1100, 620)
 
         self.board_display_group = BoardDisplayGroup()
         self.board_widget = self.board_display_group.board_widget
@@ -121,17 +125,17 @@ class MainWindow(QMainWindow):
         self.phase_label = QLabel("フェーズ: 未設定")
 
         self.status_label.setWordWrap(True)
-        self.status_label.setFixedHeight(60)
+        self.status_label.setFixedHeight(54)
+        self.status_label.setTextFormat(Qt.PlainText)
+        self.status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.status_label.setSizePolicy(
             QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Fixed,
         )
         self.clock_label = QLabel("先手: --:-- / 後手: --:--")
 
-        self.move_list_widget = MoveListWidget()
+        self.move_list_widget = MoveListWidget(follow_selection_on_resize=True)
         self.move_list_widget.setMinimumHeight(self.LIVE_MOVE_LIST_MIN_HEIGHT)
-
-        self.undo_button = QPushButton("1手戻す")
 
         self.match_setting_dialog = MatchSettingDialog(self)
 
@@ -146,9 +150,10 @@ class MainWindow(QMainWindow):
         self._closing_window = False
         self._search_view_identity: tuple[int, int] | None = None
         self._search_visible = False
-        self._last_search_panel_height: int | None = None
-        self._last_analysis_panel_height: int | None = None
-        self._last_record_panel_height: int | None = None
+        self._panel_heights: dict[QWidget, int] = {}
+        self._compact = False
+        self._compact_page = "board"
+        self._layout_key = None
         self._record_panel_active = False
         self._record_analysis_panel: RecordAnalysisPanel | None = None
         self._record_options: _AnalysisOptions | None = None
@@ -177,6 +182,7 @@ class MainWindow(QMainWindow):
         self._replay_preparation.completed.connect(self._on_replay_prepared)
         self.file_actions = KifuFileActions(self, kifu_settings)
 
+        self._setup_menu()
         self._setup_ui()
         self.autosave_status = QLabel()
         self.autosave_status.setTextFormat(Qt.TextFormat.PlainText)
@@ -185,12 +191,14 @@ class MainWindow(QMainWindow):
         autosave_detail = QPushButton("自動保存の詳細…")
         autosave_detail.clicked.connect(self._show_autosave_details)
         self.statusBar().addPermanentWidget(autosave_detail)
+        self.statusBar().messageChanged.connect(self._update_header)
+        self.setMinimumHeight(self.play_area.minimumHeight() + self.menuBar().sizeHint().height()
+                              + self.command_bar.sizeHint().height() + self.search_splitter.frameWidth() * 2 + 1)
         self._autosave_details: AutosaveDetailsDialog | None = None
         self._setup_promotion_widget()
         self.board_display_group.geometry_changed.connect(self._reposition_promotion_widget)
 
         self.debug_window = DebugWindow(settings=self.file_actions.dialogs.settings)
-        self._setup_menu()
 
         self._search_timer = QTimer(self)
         self._search_timer.setInterval(150)
@@ -237,6 +245,7 @@ class MainWindow(QMainWindow):
         self.file_actions.saves.changed.connect(self._autosave_changed)
         self.interrupt_match_action.triggered.connect(self.controller.interrupt_match)
         self._update_match_actions()
+        self._layout_window()
 
     def _setup_menu(self) -> None:
         menu_bar = self.menuBar()
@@ -259,6 +268,8 @@ class MainWindow(QMainWindow):
 
         self.match_operations_menu = menu_bar.addMenu("対局操作")
         self.match_operations_menu.aboutToShow.connect(self._update_match_actions)
+        self.undo_action = self.match_operations_menu.addAction("1手戻す")
+        self.undo_action.triggered.connect(self._on_undo_clicked)
         self.interrupt_match_action = self.match_operations_menu.addAction("対局を中断して終了")
         self.interrupt_match_action.setEnabled(False)
         self.resign_action = menu_bar.addAction("投了…")
@@ -277,7 +288,7 @@ class MainWindow(QMainWindow):
         self.search_info_action.setCheckable(True)
         self.search_info_action.toggled.connect(self._toggle_search_panel)
 
-        self.flip_board_action = view_menu.addAction("手番表示反転(&F)")
+        self.flip_board_action = view_menu.addAction("盤面反転(&F)")
         self.flip_board_action.setCheckable(True)
         self.flip_board_action.toggled.connect(self._on_flip_board_toggled)
         self.replay_match_action = view_menu.addAction("この対局の棋譜を閲覧")
@@ -286,22 +297,68 @@ class MainWindow(QMainWindow):
         self.game_result_action = view_menu.addAction("この対局の結果…")
         self.game_result_action.setEnabled(False)
         self.game_result_action.triggered.connect(self._show_game_result_from_menu)
+        view_menu.addAction("自動保存の詳細…", self._show_autosave_details)
+
+    def _command(self, action: QAction, label: str = "") -> QToolButton:
+        button = QToolButton()
+        button.setDefaultAction(action)
+        if label:
+            button.setText(label)
+            action.changed.connect(lambda: button.setText(label))
+        button.setFocusPolicy(Qt.StrongFocus)
+        button.setMinimumHeight(32)
+        button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        return button
 
     def _setup_ui(self) -> None:
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.command_bar = QWidget()
+        commands = QHBoxLayout(self.command_bar)
+        commands.setContentsMargins(8, 5, 8, 5)
+        commands.setSpacing(6)
+        self.match_button = self._command(self.match_action, "新規対局…")
+        self.pause_button = self._command(self.pause_match_action)
+        self.undo_button = self._command(self.undo_action)
+        self.flip_button = self._command(self.flip_board_action, "盤面反転")
+        self.page_button = QPushButton("棋譜")
+        self.panel_button = QPushButton("探索情報")
+        self.page_button.clicked.connect(self._toggle_kifu_page)
+        self.panel_button.clicked.connect(self._toggle_panel_page)
+        for button in (self.match_button, self.pause_button, self.undo_button, self.flip_button,
+                       self.page_button, self.panel_button):
+            button.setMinimumHeight(32)
+            commands.addWidget(button)
+        self.mode_label = QLabel()
+        self.mode_label.setTextFormat(Qt.PlainText)
+        self.mode_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        font = self.mode_label.font()
+        font.setPixelSize(16)
+        font.setBold(True)
+        self.mode_label.setFont(font)
+        commands.addWidget(self.mode_label, 1)
+        layout.addWidget(self.command_bar)
         self.search_splitter = QSplitter(Qt.Orientation.Vertical)
         self.search_splitter.setChildrenCollapsible(False)
-        self.search_splitter.setHandleWidth(6)
-        self.setCentralWidget(self.search_splitter)
-        play_area = QWidget()
-        self.search_splitter.addWidget(play_area)
+        self.search_splitter.setHandleWidth(8)
+        layout.addWidget(self.search_splitter, 1)
+        self.play_area = QWidget()
+        self.search_splitter.addWidget(self.play_area)
+        self.play_area.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.play_area.setMinimumHeight(self.board_display_group.minimumSizeHint().height() + 8)
 
-        root_layout = QHBoxLayout()
-        root_layout.setContentsMargins(8, 8, 8, 8)
+        root_layout = QHBoxLayout(self.play_area)
+        root_layout.setContentsMargins(8, 4, 8, 4)
         root_layout.setSpacing(10)
-        play_area.setLayout(root_layout)
 
         right_panel = QWidget()
-        right_panel.setFixedWidth(230)
+        self.sidebar = QScrollArea()
+        self.sidebar.setFrameShape(QFrame.NoFrame)
+        self.sidebar.setWidgetResizable(True)
+        self.sidebar.setWidget(right_panel)
+        self.sidebar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Ignored)
 
         self.right_layout = QVBoxLayout()
         self.right_layout.setContentsMargins(0, 0, 0, 0)
@@ -313,8 +370,15 @@ class MainWindow(QMainWindow):
         self.right_layout.addWidget(self.turn_label)
         self.right_layout.addWidget(self.phase_label)
         self.right_layout.addWidget(self.clock_label)
-        self.right_layout.addWidget(self.undo_button)
-        self.right_layout.addWidget(QLabel("棋譜"))
+        self.kifu_heading = QLabel("棋譜")
+        font = self.kifu_heading.font()
+        font.setBold(True)
+        font.setPixelSize(16)
+        self.kifu_heading.setFont(font)
+        self.right_layout.addWidget(self.kifu_heading)
+        self.move_list_widget.setSpacing(3)
+        self.move_list_widget.setFont(QFont(self.font().family(), 10))
+        self.move_list_widget.setUniformItemSizes(True)
         self.right_layout.addWidget(self.move_list_widget, stretch=1)
 
         panel_layout = QVBoxLayout(right_panel)
@@ -351,7 +415,7 @@ class MainWindow(QMainWindow):
         panel_layout.addWidget(self._right_pages, 1)
 
         root_layout.addWidget(self.board_display_group, stretch=1)
-        root_layout.addWidget(right_panel, stretch=0)
+        root_layout.addWidget(self.sidebar)
 
         self.search_panel = SearchInfoPanel()
         self.analysis_panel = AnalysisPanel()
@@ -359,6 +423,205 @@ class MainWindow(QMainWindow):
         self.search_splitter.addWidget(self.search_panel)
         self.search_splitter.setStretchFactor(0, 1)
         self.search_splitter.setStretchFactor(1, 0)
+        self.search_panel.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.search_splitter.splitterMoved.connect(self._remember_split)
+        self.setCentralWidget(central)
+        self.setMinimumWidth(self.board_display_group.minimumSizeHint().width() + 16)
+        self._style_commands()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange and hasattr(self, "pause_button"):
+            self._style_commands()
+
+    def _style_commands(self) -> None:
+        palette = self.palette()
+        text = "#102929" if palette.window().color().lightness() < 128 else "white"
+        self.pause_button.setStyleSheet(
+            f"QToolButton:enabled {{ background: {accent(palette).name()}; color: {text}; "
+            "border-radius: 4px; padding: 5px; font-weight: bold; }"
+            "QToolButton:enabled:focus { border: 2px solid palette(window-text); }"
+        )
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "controller"):
+            self._layout_window()
+
+    def _remember_split(self) -> None:
+        if not self._compact:
+            height = self.search_splitter.sizes()[1]
+            if height:
+                self._panel_heights[self.search_splitter.widget(1)] = height
+
+    def _toggle_kifu_page(self) -> None:
+        self._compact_page = "board" if self._compact_page == "kifu" else "kifu"
+        self._layout_window()
+        if self._compact_page == "kifu":
+            self._right_pages.currentWidget().findChild(MoveListWidget).setFocus()
+        else:
+            self.board_widget.setFocus()
+
+    def _toggle_panel_page(self) -> None:
+        if self._compact and self._compact_page == "panel":
+            self._compact_page = "board"
+        elif self.search_info_action.isChecked() or self._analysis is not None or self._record_panel_active:
+            self._compact_page = "panel"
+        else:
+            self.search_info_action.trigger()
+            return
+        self._layout_window()
+        if self._compact_page == "panel":
+            self.search_splitter.widget(1).focusNextChild()
+        else:
+            self.board_widget.setFocus()
+
+    def _layout_window(self) -> None:
+        """Keep the actual panel instances, including their selections, across page changes."""
+        splitter = self.search_splitter
+        panel = splitter.widget(1)
+        active = panel is not self.search_panel or self.search_info_action.isChecked()
+        available = self.height() - self.menuBar().sizeHint().height()
+        board_height = self.board_display_group.minimumSizeHint().height()
+        button_height = max(max(button.minimumHeight(), button.sizeHint().height()) for button in (
+            self.match_button, self.pause_button, self.undo_button, self.flip_button))
+        required = board_height + button_height
+        if active:
+            required += splitter.handleWidth() + panel.minimumSizeHint().height()
+        compact = self.width() < 800 or available < required + 2
+        if compact != self._compact:
+            self._compact = compact
+            notice_requires_action = not self.replay_notice.isHidden() and (
+                not self.replay_notice_progress.isHidden() or not self.replay_notice_detail_button.isHidden()
+                or self.replay_notice_button.text() != "閉じる"
+            )
+            self._compact_page = "kifu" if compact and notice_requires_action else "board"
+        if not active and self._compact_page == "panel":
+            self._compact_page = "board"
+        show_status = not compact and available >= required + 18 + self.statusBar().sizeHint().height()
+        tight = not compact and available < required + 18
+        key = (self.width(), self.height(), panel, active, compact, self._compact_page, show_status, tight,
+               self.search_info_action.isEnabled())
+        if key == self._layout_key:
+            return
+        self._layout_key = key
+        # Prefer reducing margins to shrinking the squares or clipping the panel.
+        self.command_bar.layout().setContentsMargins(8, 1 if tight else 5, 8, 1 if tight else 5)
+        margin = 0 if tight else 4
+        self.play_area.layout().setContentsMargins(8, margin, 8, margin)
+        self.play_area.setMinimumHeight(board_height + margin * 2)
+        panel_page = compact and self._compact_page == "panel"
+        kifu_page = compact and self._compact_page == "kifu"
+        self.play_area.setVisible(not panel_page)
+        self.board_display_group.setVisible(not kifu_page)
+        self.sidebar.setVisible(not compact or kifu_page)
+        if not compact:
+            self.sidebar.setFixedWidth(max(210, min(296, self.width() - 584, self.width() // 4)))
+        else:
+            self.sidebar.setMinimumWidth(0)
+            self.sidebar.setMaximumWidth(16777215)
+        for label in (self.turn_label, self.phase_label, self.clock_label):
+            label.setVisible(kifu_page)
+        self.statusBar().setVisible(show_status)
+        for button in (self.match_button, self.pause_button, self.undo_button, self.flip_button):
+            button.setMinimumWidth(0 if compact else 100)
+        self.page_button.setVisible(compact)
+        self.page_button.setText("盤面" if kifu_page else "棋譜")
+        self.panel_button.setVisible(compact and (active or self.search_info_action.isEnabled()))
+        self.panel_button.setText("盤面" if panel_page else "AI検討" if panel is self.analysis_panel
+                                  else "棋譜解析" if panel is self._record_analysis_panel else "探索情報")
+        if self.search_panel.page_hidden and not active:
+            self.search_panel.stop_display()
+        self.search_panel.page_hidden = panel is self.search_panel and active and compact and not panel_page
+        show_panel = active and (not compact or panel_page)
+        was_hidden = panel.isHidden()
+        panel.setVisible(show_panel)
+        if show_panel and not compact:
+            # Keep the requested height even when an intermediate size temporarily clamps it.
+            usable = splitter.contentsRect().height() - splitter.handleWidth()
+            ratio = 0.28 if panel is self.search_panel else 0.32
+            height = self._panel_heights.setdefault(panel, round(usable * ratio))
+            splitter.setSizes([max(1, usable - height), height])
+        if show_panel and was_hidden and panel is self._record_analysis_panel:
+            panel.select_ply(self._replay.ply)
+        if show_panel and was_hidden and panel is self.search_panel:
+            self._refresh_search_panel()
+        self._update_header()
+
+    def _update_header(self) -> None:
+        if not hasattr(self, "controller"):
+            return
+        match = self.controller.match_controller
+        position = match.position
+        seats = self.board_display_group.seats
+        turn = "black" if self.black_hand_stand.active else "white"
+        record = self._replay.prepared.record if self._replay is not None else None
+        if self._analysis is not None:
+            record = self._analysis.session.record
+            mode = "AI検討"
+            if self._analysis.preview is not None:
+                mode += "・PV再生"
+            elif self._analysis_variation:
+                mode += "・仮手順"
+            progress = " ".join(self.analysis_navigation.position_label.text().split())
+        elif self._replay is not None:
+            mode = "棋譜解析" if self._record_panel_active else "棋譜閲覧"
+            progress = f"{self._replay.phase} {self._replay.phase_ply}手"
+            if self._replay.phase == "対局" and self._replay.ply == self._replay.prepared.placement_plies:
+                progress = "配置完了・対局0手"
+        else:
+            mode = {
+                GameState.PREPARING: "準備中", GameState.PAUSED: "一時停止",
+                GameState.PAUSING: "停止処理中", GameState.ENDED: "終局",
+                GameState.WAIT_AI: "AI思考中", GameState.WAIT_AI_MOVE: "AI着手待ち",
+            }.get(match.state, "配置中" if position.phase == "配置" else "対局中")
+            plies = len(position.move_history)
+            boundary = match.battle_start.history_boundary if match.battle_start is not None else 0
+            progress = f"配置 {plies}/12手" if position.phase == "配置" else f"対局 {plies - boundary}手"
+            self.kifu_heading.setText(f"棋譜　　通算 {plies} 手")
+            if match.is_unstarted:
+                mode, progress = "対局開始前", "配置"
+        active = not match.is_ended() or record is not None or self._analysis is not None
+        turn_text = f"　{seats[turn].title}の手番" if self._analysis is None and active else ""
+        normal = mode in ("配置中", "対局中")
+        detail = progress.partition(" ")[2] if normal else progress
+        title = f"{mode}　{detail}{turn_text}"
+        message = self.statusBar().currentMessage() if self.statusBar().isHidden() else ""
+        self.mode_label.setToolTip("\n".join(filter(None, (title, message, self.status_label.text()))))
+        self.mode_label.setAccessibleName(message or title)
+        if self._compact:
+            title = f"{progress} {seats[turn].title}" if normal else mode
+        if message:
+            title = message
+        self.mode_label.setText(self.mode_label.fontMetrics().elidedText(title, Qt.ElideRight,
+                                                                         self.mode_label.width()))
+        _, black, white = self.controller.save_name_parts()
+        for side, name, player in (("black", black, match.black_player), ("white", white, match.white_player)):
+            kind, engine = "", ""
+            clock, rule = "—", ""
+            if record is not None:
+                saved = getattr(record, side)
+                name = saved.name
+                kind = {PlayerKind.HUMAN: "人間", PlayerKind.AI: "AI"}.get(saved.kind, "")
+                engine = saved.engine.name if saved.engine else ""
+                clock = "閲覧" if self._analysis is None else "検討"
+            elif self._analysis is not None:
+                name, clock = "", "検討"
+            elif not match.is_unstarted and player is not None:
+                kind = "人間" if player.is_human else "AI"
+                if not player.is_human:
+                    identity = player.identity_for_match(match.match_id)
+                    engine = (identity.name if identity else None) or Path(player.engine_path).name
+                timer = self.controller.match_clock
+                if timer is not None:
+                    clock = timer.side_display_text(side)
+                    if timer.time_mode == "byoyomi":
+                        rule = f"秒読み {timer.byoyomi_ms[side] / 1000:g}秒"
+                    elif timer.time_mode == "increment":
+                        rule = f"加算 +{timer.increment_ms[side] / 1000:g}秒"
+                    elif timer.time_mode == "main_time":
+                        rule = "持ち時間"
+            seats[side].set_info(str(name or engine or ""), kind, clock, rule, active and side == turn, engine or "")
 
     def _setup_promotion_widget(self) -> None:
         self.promotion_widget = QFrame(self.board_widget)
@@ -407,7 +670,6 @@ class MainWindow(QMainWindow):
         self.promotion_widget.hide()
 
     def _connect_signals(self) -> None:
-        self.undo_button.clicked.connect(self._on_undo_clicked)
         self.replay_panel.seek_requested.connect(self.seek_replay)
         self.replay_panel.return_requested.connect(self.leave_replay)
         self.replay_panel.analysis_button.clicked.connect(self.show_record_analysis)
@@ -423,6 +685,12 @@ class MainWindow(QMainWindow):
         self.black_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
         self.white_hand_stand.hand_cancel_requested.connect(self.controller.cancel_hand_selection)
         self.board_widget.square_clicked.connect(self._analysis_input.click_square)
+        self.board_widget.cancel_requested.connect(self._cancel_selection)
+        self.setTabOrder(self.flip_button, self.page_button)
+        self.setTabOrder(self.panel_button, self.board_widget)
+        self.setTabOrder(self.board_widget, self.black_hand_stand)
+        self.setTabOrder(self.black_hand_stand, self.white_hand_stand)
+        self.setTabOrder(self.white_hand_stand, self.move_list_widget)
         for stand in (self.black_hand_stand, self.white_hand_stand):
             stand.hand_piece_clicked.connect(self._analysis_input.select_hand)
             stand.hand_cancel_requested.connect(self._analysis_input.cancel_hand)
@@ -438,6 +706,13 @@ class MainWindow(QMainWindow):
         self.analysis_panel.pv_requested.connect(self._preview_analysis_pv)
         self.analysis_controller.state_changed.connect(self._analysis_state_changed)
         self.record_analysis_controller.changed.connect(self._record_analysis_changed)
+
+    def _cancel_selection(self) -> None:
+        if self._analysis is not None:
+            self._analysis_input.clear()
+        elif self._replay is None and self.controller.match_controller.state is GameState.WAIT_HUMAN:
+            self.controller.clear_human_selection()
+            self._set_status("選択を解除しました。")
 
     def _update_clock_label(self) -> None:
         if self._replay is not None or self._analysis is not None or self._closing_window:
@@ -476,6 +751,7 @@ class MainWindow(QMainWindow):
         full_text = f"状態: {text}"
         self.status_label.setText(full_text)
         self.status_label.setToolTip(full_text)
+        self.page_button.setToolTip(full_text)
         if hasattr(self, "controller"):
             self._update_match_actions()
             if not self._closing_window:
@@ -511,10 +787,13 @@ class MainWindow(QMainWindow):
         self.save_kifu_action.setEnabled(self.file_actions.save_unavailable() is None)
         self.match_action.setEnabled(idle_view and not self._closing_window and not self.record_analysis_controller.busy
                                      and not self._record_io.busy)
-        self.undo_button.setEnabled(idle_view and not self._closing_window and not match.is_paused)
+        self.undo_action.setEnabled(idle_view and not self._closing_window and controller.can_undo()
+                                    and not self._match_dialog_active and not self._rematch_dialog_active)
+        self.undo_action.setText("2手戻す" if controller.undo_plies == 2 else "1手戻す")
         self._sync_search_panel()
         self._refresh_autosave_status()
         self._refresh_game_result_action()
+        self._update_header()
 
     def _search_ai_players(self) -> dict:
         match = self.controller.match_controller
@@ -524,6 +803,9 @@ class MainWindow(QMainWindow):
     def _toggle_search_panel(self, checked: bool) -> None:
         self._search_visible = checked
         self._sync_search_panel()
+        if self._compact and checked:
+            self._compact_page = "panel"
+            self._layout_window()
         self._refresh_search_panel()
 
     def _sync_search_panel(self) -> None:
@@ -541,22 +823,19 @@ class MainWindow(QMainWindow):
         with QSignalBlocker(self.search_info_action):
             self.search_info_action.setEnabled(available)
             self.search_info_action.setChecked(visible)
-        if visible and self.search_panel.isHidden():
-            self.search_panel.show()
-            usable = self.search_splitter.contentsRect().height() - self.search_splitter.handleWidth()
-            height = self._last_search_panel_height or round(usable * 0.28)
-            self.search_splitter.setSizes([max(1, usable - height), max(1, height)])
-        elif not visible and not self.search_panel.isHidden():
-            height = self.search_splitter.sizes()[1]
-            if height > 0:
-                self._last_search_panel_height = height
-            self.search_panel.hide()
+        if self.search_splitter.widget(1) is self.search_panel:
+            if not visible and not self.search_panel.isHidden():
+                self._remember_split()
+            self._layout_window()
         if (visible or analyzing) and not self._search_timer.isActive():
             self._search_timer.start()
         elif not visible and not analyzing:
             self._search_timer.stop()
         if not visible:
             self._release_search_graph()
+        elif self.controller.is_ended():
+            # A short match can end before the first periodic panel refresh.
+            self.search_panel.set_experimental_status(*self.controller.experimental_wdl_status())
 
     def _release_search_graph(self) -> None:
         if self._search_graph_key is not None:
@@ -570,7 +849,9 @@ class MainWindow(QMainWindow):
         if self._analysis is not None and not self._closing_window:
             self._refresh_analysis_panel()
             return
-        if not self.search_panel.isVisible() or self._closing_window:
+        if self.search_panel.page_hidden and not self.search_panel.expanded_visible:
+            return
+        if self._closing_window or not (self.search_panel.isVisible() or self.search_panel.page_hidden):
             self._release_search_graph()
             return
         match = self.controller.match_controller
@@ -864,6 +1145,11 @@ class MainWindow(QMainWindow):
         self.move_list_widget.setMinimumHeight(self.NOTICE_MOVE_LIST_MIN_HEIGHT)
         self.replay_panel.move_list.setMinimumHeight(self.NOTICE_MOVE_LIST_MIN_HEIGHT)
         self.replay_notice.show()
+        if self._compact:
+            self.page_button.setToolTip(text)
+            if preparing or button_text != "閉じる" or detail_action is not None:
+                self._compact_page = "kifu"
+                self._layout_window()
 
     def _on_notice_action(self) -> None:
         if self._notice_action is not None:
@@ -948,6 +1234,8 @@ class MainWindow(QMainWindow):
             self._update_hand_selection(None, None)
             self._hide_promotion_buttons()
         self._replay = session
+        self._compact_page = "board"
+        self._layout_window()
         self.replay_panel.show_record(session)
         self._right_pages.setCurrentWidget(self.replay_panel)
         self._redraw_replay()
@@ -970,6 +1258,7 @@ class MainWindow(QMainWindow):
         self.replay_panel.show_ply(session)
         if self._record_panel_active:
             self.record_analysis_panel.select_ply(session.ply)
+        self._update_header()
 
     def replay_source(self) -> ReplaySource | None:
         if self._analysis is not None:
@@ -986,6 +1275,7 @@ class MainWindow(QMainWindow):
             return
         self._view_generation += 1
         self._replay = None
+        self._compact_page = "board"
         self._right_pages.setCurrentIndex(0)
         self.replay_panel.clear_record()
         self.controller.restore_live_presentation()
@@ -1084,9 +1374,12 @@ class MainWindow(QMainWindow):
             return False
         if not self._record_panel_active:
             self._record_panel_active = True
-            self._swap_bottom_panel(self.search_panel, self.record_analysis_panel, self._last_record_panel_height)
+            self._swap_bottom_panel(self.record_analysis_panel)
             self.record_analysis_panel.select_ply(self._replay.ply)
             self._record_analysis_changed()
+        elif self._compact:
+            self._compact_page = "panel"
+            self._layout_window()
         self.record_analysis_panel.start_button.setFocus()
         return True
 
@@ -1130,7 +1423,7 @@ class MainWindow(QMainWindow):
         self._record_study = None
         self._record_saved = None
         self.record_analysis_panel.suspend()
-        self._swap_bottom_panel(self.record_analysis_panel, self.search_panel, None)
+        self._swap_bottom_panel(self.search_panel)
         self.record_analysis_controller.close()
         self._update_match_actions()
         return True
@@ -1339,32 +1632,25 @@ class MainWindow(QMainWindow):
         self._right_pages.setCurrentWidget(self.analysis_navigation)
         if self._record_panel_active:
             self.record_analysis_panel.suspend()
-        self._swap_bottom_panel(self.search_splitter.widget(1), self.analysis_panel, self._last_analysis_panel_height)
+        self._swap_bottom_panel(self.analysis_panel)
         store_analysis_settings(self.file_actions.dialogs.settings, *options)
         self._redraw_analysis()
         self.analysis_navigation.move_list.setFocus()
         self._update_match_actions()
         return True
 
-    def _swap_bottom_panel(self, old: QWidget, new: QWidget, height: int | None) -> None:
-        previous = self.search_splitter.sizes()[1]
-        if previous > 0:
-            if old is self.search_panel:
-                self._last_search_panel_height = previous
-            elif old is self._record_analysis_panel:
-                self._last_record_panel_height = previous
-            else:
-                self._last_analysis_panel_height = previous
+    def _swap_bottom_panel(self, new: QWidget) -> None:
+        old = self.search_splitter.widget(1)
+        self._remember_split()
+        self.search_panel.page_hidden = False
         old.hide()
         self.search_splitter.replaceWidget(1, new)
         old.setParent(self)
-        if new is not self.search_panel:
-            new.show()
-            available = self.search_splitter.contentsRect().height() - self.search_splitter.handleWidth()
-            requested = height or round(available * 0.32)
-            self.search_splitter.setSizes([max(1, available - requested), max(1, requested)])
-        else:
-            new.hide()
+        new.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._layout_window()
+        if self._compact and new is not self.search_panel:
+            self._compact_page = "panel"
+            self._layout_window()
 
     def _configure_analysis(self) -> None:
         if self._analysis is None or self._analysis_options is None or self._analysis_leaving:
@@ -1401,6 +1687,7 @@ class MainWindow(QMainWindow):
         self.board_display_group.set_input_enabled(study.preview is None)
         self.analysis_navigation.show_position(study, self._analysis_variation, ending=False)
         self._refresh_analysis_panel()
+        self._update_header()
 
     def _seek_analysis(self, mode: str, ply: int) -> None:
         study = self._analysis
@@ -1519,10 +1806,10 @@ class MainWindow(QMainWindow):
         self._analysis_leaving = False
         self.analysis_navigation.set_navigation_enabled(False)
         if self._record_panel_active:
-            self._swap_bottom_panel(self.analysis_panel, self.record_analysis_panel, self._last_record_panel_height)
+            self._swap_bottom_panel(self.record_analysis_panel)
             self._record_analysis_changed()
         else:
-            self._swap_bottom_panel(self.analysis_panel, self.search_panel, None)
+            self._swap_bottom_panel(self.search_panel)
         self.analysis_panel.clear()
         if self._replay is not None:
             self._right_pages.setCurrentWidget(self.replay_panel)

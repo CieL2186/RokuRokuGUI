@@ -67,7 +67,7 @@ class AiMovePacingGuiTest(unittest.TestCase):
         if timer is not None:
             self.assertFalse(timer.isActive())
         for player in self.players:
-            self.assertIsNone(player._thread)
+            self.assertFalse(player.is_busy)
             self.assertIsNone(player._worker)
         self.assertFalse(self.actions.worker.busy or self.window._replay_preparation.busy)
         self.wait(lambda: not any(t.name.startswith(("ki2-save", "ki2-replay")) for t in threads()))
@@ -236,7 +236,7 @@ class AiMovePacingGuiTest(unittest.TestCase):
         self.start(minimum=500)
         self.wait(lambda: self.manual.active is not None and self.manual.active is not old_notify)
         self.assertIsNone(old_player._worker)
-        self.assertIsNone(old_player._thread)
+        self.assertFalse(old_player.is_busy)
         self.assertNotEqual(self.match.match_id, old.request.match_id)
         self.game._on_engine_failure(old_player, None, "late old worker failure")
         old_player._on_move_ready(old.request, old.move)

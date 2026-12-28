@@ -10,6 +10,7 @@ from source.gui import board_geometry as geometry
 from source.gui.board_images import BoardImages
 from source.gui.board_widget import BoardWidget
 from source.gui.hand_stand_widget import HandStandWidget
+from source.gui.seat_info import SeatInfo
 
 
 class BoardDisplayGroup(QWidget):
@@ -22,6 +23,7 @@ class BoardDisplayGroup(QWidget):
         self.board_widget = BoardWidget(self, images=self.images)
         self.black_hand_stand = HandStandWidget("black", self, images=self.images)
         self.white_hand_stand = HandStandWidget("white", self, images=self.images)
+        self.seats = {side: SeatInfo(side, self) for side in ("black", "white")}
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._transform = geometry.DisplayTransform(0, 0, 0)
         self._reflow()
@@ -68,4 +70,11 @@ class BoardDisplayGroup(QWidget):
             bounds, local = self._transform.child(base)
             widget.set_display_transform(local)
             widget.setGeometry(bounds)
+        # The free strip above/below each stand follows its physical position.
+        for stand, base in zip(widgets[1:], bases[1:], strict=True):
+            seat = self.seats[stand.side]
+            spare = round((geometry.GROUP_HEIGHT - geometry.STAND_HEIGHT) * self.scale)
+            height = max(0, min(72, spare - 12))
+            y = stand.geometry().bottom() + 7 if base.top() == 0 else stand.y() - height - 6
+            seat.setGeometry(stand.x(), y, stand.width(), height)
         self.geometry_changed.emit()

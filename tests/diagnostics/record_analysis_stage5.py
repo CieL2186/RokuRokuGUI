@@ -106,7 +106,7 @@ def timings_for(window):
     search = batch._search
     return {"search": window._search_timer, "clock": window.clock_timer, "close_retry": window._close_retry,
             "match_action_refresh": window._match_action_refresh, "replay_preparation": window._replay_preparation._timer,
-            "batch_debounce": search._debounce, "batch_reaper": search._reaper}
+            "batch_debounce": search._debounce}
 
 
 def files(window, path, save):
@@ -226,7 +226,7 @@ def soak(args, resume=False):
     engine = AnalysisEngine(str(args.engine.resolve()))
     trace = ArchiveTrace()
     emit("soak_setup", mode="resume" if resume else "start", seconds=args.seconds, movetime=args.movetime,
-         engine_sha256=hash_file(args.engine), eval_sha256=hash_file(args.engine.parent / "eval" / "nn.bin"),
+         engine_sha256=hash_file(args.engine), eval_sha256=hash_file(args.engine.parent / "eval" / "nn.bin") if (args.engine.parent / "eval" / "nn.bin").is_file() else None,
          kifu_sha256=original, gui_pid=os.getpid())
     with observed_workers(trace), window_scope(args.out / "soak-settings.ini") as window:
         replay = open_file(window, kifu)

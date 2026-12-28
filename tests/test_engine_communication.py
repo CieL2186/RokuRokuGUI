@@ -10,7 +10,7 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QMetaObject, QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from source.controller.game_controller import AIPlayer
@@ -19,17 +19,21 @@ from source.controller.match_clock import MatchClock
 from source.controller.match_controller import EndReason, GameState, MatchController, MatchOutcome, SearchRequest
 from source.core.move import Move
 from source.core.position import Position
+from source.engine.match_transport import MatchTransport
 from source.engine.ai_worker import AIWorker, EngineSearch, EngineState, EngineTimeouts
 from source.engine.search_limits import SearchMode, SearchSettings
-from source.engine.usi_process import USIProcess
+from source.engine.usi_transport import _lines
+from transport_fixture import with_mailbox
 from source.gui.main_window import MainWindow
+from source.engine.usi_transport import Kind, State
+from qt_test_support import wait_for_transport_event, run_events_for, show_before_engine_start, wait_for_qt
 from test_impasse import contested_position
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "usi_engine.py"
 PYTHON = sys._base_executable
-FIRST = EngineSearch(SearchRequest(1, 1, "black"), "position startpos")
-SECOND = EngineSearch(SearchRequest(1, 2, "black"), "position startpos moves K*6f")
+FIRST = with_mailbox(EngineSearch(SearchRequest(1, 1, "black"), "position startpos"))
+SECOND = with_mailbox(EngineSearch(SearchRequest(1, 2, "black"), "position startpos moves K*6f"))
 
 
 class WorkerCommands(QObject):
@@ -45,64 +49,53 @@ class EngineCommunicationTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def wait_until(self, predicate):
-        deadline = time.monotonic() + 5
-        while not predicate() and time.monotonic() < deadline:
-            self.app.processEvents()
-            time.sleep(0.002)
-        self.app.processEvents()
+        self.assertTrue(wait_for_qt(predicate, seconds=5), "Expected Qt event did not arrive")
+        # Deliver pending notifications and check the settled state as before.
+        run_events_for(1)
         self.assertTrue(predicate(), "Expected Qt event did not arrive")
 
     def test_player_keeps_references_until_worker_thread_joins(self):
         player = AIPlayer("black", "engine")
-        old_thread = Mock(spec=QThread)
-        old_thread.wait.side_effect = [False, True]
-        worker = Mock(spec=AIWorker)
-        reaper = Mock()
-        player._thread = old_thread
-        player._worker = worker
-        player._reaper = reaper
-        idle = Mock()
-        with patch.object(player, "idle", idle):
-            player._finish_thread(old_thread, reaper)
-            self.assertIs(player._thread, old_thread)
-            self.assertIs(player._worker, worker)
-            self.assertIs(player._reaper, reaper)
-            reaper.start.assert_called_once_with()
-            old_thread.wait.assert_called_once_with(0)
-            old_thread.deleteLater.assert_not_called()
-            idle.emit.assert_not_called()
+        entered, release = Event(), Event()
+        run = MatchTransport._run
 
-            def check_idle(owner):
-                self.assertIs(owner, player)
-                self.assertIsNone(player._thread)
-                self.assertIsNone(player._worker)
-                self.assertIsNone(player._reaper)
-                old_thread.deleteLater.assert_called_once_with()
+        def delayed_finish(transport):
+            run(transport)
+            entered.set()
+            release.wait(4)
 
-            idle.emit.side_effect = check_idle
-            player._finish_thread(old_thread, reaper)
-            idle.emit.assert_called_once_with(player)
-            reaper.deleteLater.assert_called_once_with()
-            self.assertEqual(old_thread.wait.call_count, 2)
-            old_thread.wait.assert_called_with(0)
+        with patch.object(MatchTransport, "_run", delayed_finish):
+            player._worker = AIWorker("black", "engine")
+            worker = player._worker
+            worker.finished.connect(player._engine_finished)
+            idle = Mock()
+            player.idle.connect(idle)
+            worker.start_match(1)
+            try:
+                self.assertTrue(entered.wait(2))
+                worker._poll_transport()
+                self.assertIs(player._worker, worker)
+                self.assertTrue(player.is_busy)
+                idle.assert_not_called()
+            finally:
+                release.set()
+            self.wait_until(lambda: not player.is_busy)
+            self.assertIsNone(player._worker)
+            self.assertTrue(worker._transport.reaped)
+            idle.assert_called_once_with(player)
 
     def test_stale_reaper_cannot_clear_next_search(self):
         player = AIPlayer("black", "engine")
-        old_thread = Mock(spec=QThread)
-        new_thread = Mock(spec=QThread)
-        new_worker = Mock(spec=AIWorker)
-        stale_reaper = Mock()
-        player._thread = new_thread
+        old_worker = AIWorker("black", "engine")
+        old_worker.finished.connect(player._engine_finished)
+        new_worker = AIWorker("black", "engine")
         player._worker = new_worker
-
-        player._finish_thread(old_thread, stale_reaper)
-
-        self.assertIs(player._thread, new_thread)
+        idle = Mock()
+        player.idle.connect(idle)
+        old_worker.finished.emit()
         self.assertIs(player._worker, new_worker)
-        old_thread.wait.assert_not_called()
-        old_thread.deleteLater.assert_not_called()
-        new_thread.wait.assert_not_called()
-        stale_reaper.deleteLater.assert_called_once_with()
+        self.assertTrue(player.is_busy)
+        idle.assert_not_called()
 
     def start_worker(self, mode="normal", *, engine_path=PYTHON, **timeout_options):
         defaults = {"initialization_ms": 800, "search_ms": 300, "stop_ms": 150, "quit_ms": 150}
@@ -112,7 +105,6 @@ class EngineCommunicationTest(unittest.TestCase):
             arguments=("-u", str(FIXTURE), mode),
             timeouts=EngineTimeouts(**(defaults | timeout_options)),
         )
-        thread = QThread()
         commands = WorkerCommands()
         self.pids = []
         self.moves = []
@@ -122,10 +114,17 @@ class EngineCommunicationTest(unittest.TestCase):
         self.info = []
         self.logs = []
         self.completion = []
-        worker.moveToThread(thread)
-        thread.started.connect(worker.start)
-        worker.finished.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
+        wire = MatchTransport._wire
+
+        def observe(transport, direction, line, stamp):
+            if direction == "<" and line.startswith("info ") and transport._active is not None:
+                key = transport._active.key
+                self.info.append((SearchRequest(key.request_id, key.search_id, "black"), line[5:]))
+            wire(transport, direction, line, stamp)
+
+        hook = patch.object(MatchTransport, "_wire", observe)
+        hook.start()
+        self.addCleanup(hook.stop)
         commands.search.connect(worker.search)
         commands.stop.connect(worker.stop_search)
         commands.shutdown.connect(worker.shutdown)
@@ -134,19 +133,18 @@ class EngineCommunicationTest(unittest.TestCase):
         worker.error.connect(lambda request, error: self.errors.append((request, error)))
         worker.search_stopped.connect(self.stopped.append)
         worker.search_rejected.connect(lambda request, error: self.rejected.append(request))
-        worker.info.connect(lambda request, line: self.info.append((request, line)))
         worker.debug_log.connect(self.logs.append)
         worker.finished.connect(
-            lambda: self.completion.append((worker.state, worker._process.is_running))
+            lambda: self.completion.append((worker.state, not worker._transport.reaped))
         )
-        self.addCleanup(self.stop_worker, commands, thread)
-        thread.start()
-        return commands, thread
+        self.addCleanup(self.stop_worker, commands, worker)
+        worker.start_match(1)
+        return commands, worker
 
-    def stop_worker(self, commands, thread):
-        if not thread.isFinished():
+    def stop_worker(self, commands, worker):
+        if worker.state is not EngineState.FINISHED:
             commands.shutdown.emit()
-        self.wait_until(lambda: thread.wait(0))
+        self.wait_until(lambda: worker.state is EngineState.FINISHED)
         self.assertEqual(self.completion, [(EngineState.FINISHED, False)])
 
     def test_two_searches_reuse_pid_and_decode_split_lines(self):
@@ -169,18 +167,16 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_buffer_keeps_split_utf8_and_crlf_and_emits_multiple_lines(self):
-        process = USIProcess()
-        process._encoding = "utf-8"
-        lines = []
-        process.stdout_line.connect(lines.append)
         data = "info string 評価\r\nreadyok\npart".encode("utf-8")
         split = len(b"info string ") + 1
-        process._receive(data[:split], process._stdout, process.stdout_line)
-        self.assertEqual(lines, [])
-        process._receive(data[split:], process._stdout, process.stdout_line)
-        self.assertEqual(lines, ["info string 評価", "readyok"])
-        process._receive(b"ial\n", process._stdout, process.stdout_line)
-        self.assertEqual(lines[-1], "partial")
+        stream = Mock()
+        stream.read.side_effect = [data[:split], data[split:], b"ial\n", b""]
+        lines = _lines(stream, 256 * 1024)
+        self.assertEqual(next(lines).decode(), "info string 評価")
+        self.assertEqual(next(lines).decode(), "readyok")
+        self.assertEqual(stream.read.call_count, 2)
+        self.assertEqual(next(lines).decode(), "partial")
+        self.assertEqual(list(lines), [])
 
     def test_stop_drains_old_bestmove_before_reusing_process(self):
         commands, _ = self.start_worker("hold", search_ms=None)
@@ -205,7 +201,7 @@ class EngineCommunicationTest(unittest.TestCase):
         commands.search.emit(FIRST)
         self.wait_until(lambda: bool(self.info))
         commands.stop.emit()
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertEqual(self.moves, [])
         self.assertEqual(len(self.errors), 1)
         self.assertEqual(self.errors[0][0], FIRST.request)
@@ -216,7 +212,7 @@ class EngineCommunicationTest(unittest.TestCase):
         commands, thread = self.start_worker("no_search")
         self.wait_until(lambda: bool(self.pids))
         commands.search.emit(FIRST)
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertEqual(len(self.errors), 1)
         self.assertEqual(self.errors[0][0], FIRST.request)
         self.assertIn("SEARCHING", self.errors[0][1])
@@ -231,14 +227,14 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def check_initialization_timeout(self, mode, state):
         _, thread = self.start_worker(mode, initialization_ms=350)
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertEqual(len(self.errors), 1)
         self.assertIn(state, self.errors[0][1])
         self.assertEqual(self.pids, [])
 
     def test_start_failure_notifies_once(self):
         _, thread = self.start_worker(engine_path=str(FIXTURE.with_suffix(".missing.exe")))
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertEqual(len(self.errors), 1)
         self.assertIn("FailedToStart", self.errors[0][1])
 
@@ -246,7 +242,7 @@ class EngineCommunicationTest(unittest.TestCase):
         commands, thread = self.start_worker("crash")
         self.wait_until(lambda: bool(self.pids))
         commands.search.emit(FIRST)
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertEqual(len(self.errors), 1)
         self.assertEqual(self.errors[0][0], FIRST.request)
 
@@ -254,7 +250,7 @@ class EngineCommunicationTest(unittest.TestCase):
         commands, thread = self.start_worker("invalid")
         self.wait_until(lambda: bool(self.pids))
         commands.search.emit(FIRST)
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertEqual(len(self.errors), 1)
         self.assertIn("Invalid bestmove", self.errors[0][1])
         self.assertEqual(self.moves, [])
@@ -263,7 +259,7 @@ class EngineCommunicationTest(unittest.TestCase):
         commands, thread = self.start_worker("ignore_quit")
         self.wait_until(lambda: bool(self.pids))
         commands.shutdown.emit()
-        self.wait_until(thread.isFinished)
+        self.wait_until(lambda: thread.state is EngineState.FINISHED)
         self.assertIn("[black] quit timeout. kill process.", self.logs)
         self.assertEqual(self.errors, [])
 
@@ -271,7 +267,7 @@ class EngineCommunicationTest(unittest.TestCase):
         window = MainWindow()
         logs = []
         window.controller._debug_log_callback = logs.append
-        window.show()
+        show_before_engine_start(window)
         factory = partial(
             AIWorker,
             arguments=("-u", str(FIXTURE), "ignore_quit"),
@@ -287,7 +283,7 @@ class EngineCommunicationTest(unittest.TestCase):
                 })
                 black = window.controller.black_player
                 white = window.controller.white_player
-                threads = (black._thread, white._thread)
+                threads = (black._worker._transport, white._worker._transport)
                 self.wait_until(lambda: len(window.controller.position.get_move_history()) >= 4)
                 self.assertEqual(
                     [move.to_usi() for move in window.controller.position.get_move_history()[:4]],
@@ -295,7 +291,7 @@ class EngineCommunicationTest(unittest.TestCase):
                 )
                 self.assertGreaterEqual(logs.count("[black] > go depth 1"), 2)
                 self.assertGreaterEqual(logs.count("[white] > go depth 1"), 2)
-                self.assertEqual((black._thread, white._thread), threads)
+                self.assertEqual((black._worker._transport, white._worker._transport), threads)
                 self.assertIsNot(threads[0], threads[1])
                 pids = {
                     side: {line.rsplit("pid=", 1)[-1] for line in logs
@@ -318,7 +314,7 @@ class EngineCommunicationTest(unittest.TestCase):
     def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, stop_ms=1000,
                         position=None, **settings):
         window = MainWindow()
-        window.show()
+        show_before_engine_start(window)
         controller = window.controller
         logs = []
         controller._debug_log_callback = logs.append
@@ -459,7 +455,7 @@ class EngineCommunicationTest(unittest.TestCase):
                 gui_time = Mock(return_value=0.0)
                 worker_time = Mock(return_value=0)
                 with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time)),
-                      patch("source.engine.ai_worker.monotonic_ns", worker_time)):
+                      patch("source.engine.usi_transport.monotonic_ns", worker_time)):
                     window, controller, logs = self.start_gui_match(
                         "hold", "normal", time_mode="byoyomi", lose_on_time=lose_on_time,
                         black_byoyomi_ms=125, white_byoyomi_ms=500,
@@ -471,7 +467,7 @@ class EngineCommunicationTest(unittest.TestCase):
                     request = controller.match_controller._active_search
                     gui_time.return_value = 0.126
                     worker_time.return_value = 30_000_000_000
-                    QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+                    player._worker._transport._check_deadline()
                     self.wait_until(lambda: not controller._engines)
                     self.assertEqual(controller.position.get_move_history(), [])
                     self.assertFalse(player.is_busy)
@@ -544,7 +540,7 @@ class EngineCommunicationTest(unittest.TestCase):
         use_gui_time = Mock(return_value=0.0)
         use_worker_time = Mock(return_value=0)
         with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=use_gui_time)),
-              patch("source.engine.ai_worker.monotonic_ns", use_worker_time)):
+              patch("source.engine.usi_transport.monotonic_ns", use_worker_time)):
             window, controller, logs = self.start_gui_match(
                 "gated_move", None, release=release, time_mode="increment", lose_on_time=lose_on_time,
                 black_increment_ms=125, white_increment_ms=500,
@@ -564,12 +560,9 @@ class EngineCommunicationTest(unittest.TestCase):
                 self.wait_until(lambda: any("< info string searching" in line for line in logs))
                 request = match._active_search
                 player = controller.black_player
-                sent_to_gui = Event()
-                notification = player._worker.move_ready if worker_delta_ns < 0 else player._worker.error
-                notification.connect(lambda *_: sent_to_gui.set(), Qt.ConnectionType.DirectConnection)
                 use_worker_time.return_value = 30_000_000_000 + worker_delta_ns
                 release.touch()
-                self.assertTrue(sent_to_gui.wait(2))
+                self.assertTrue(wait_for_transport_event(player._worker._transport, Kind.BESTMOVE if worker_delta_ns < 0 else Kind.ERROR))
 
                 # The worker has queued its signal while the GUI clock is still at zero.
                 self.assertTrue(match.is_current_search(request))
@@ -625,23 +618,22 @@ class EngineCommunicationTest(unittest.TestCase):
         write_reached = Event()
         release_worker = Event()
         sent_after_shutdown = []
-        send = AIWorker._send
+        send = MatchTransport._send
         gui_time = Mock(return_value=0.0)
         pause_prefix = {"after_position": "position ", "after_go": "go "}.get(pause_at)
 
-        def pause_after_write(worker, command, **options):
+        def pause_after_write(worker, stream, command):
             if pause_at == "before_go" and command.startswith("go "):
                 write_reached.set()
                 release_worker.wait(4)
-            accepted = send(worker, command, **options)
-            if accepted and command.startswith("go ") and worker._closing_requested.is_set():
+            send(worker, stream, command)
+            if command.startswith("go ") and worker.cancelled.is_set():
                 sent_after_shutdown.append(command)
-            if accepted and pause_prefix is not None and command.startswith(pause_prefix):
+            if pause_prefix is not None and command.startswith(pause_prefix):
                 write_reached.set()
                 release_worker.wait(4)
-            return accepted
 
-        with (patch.object(AIWorker, "_send", pause_after_write),
+        with (patch.object(MatchTransport, "_send", pause_after_write),
               patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
             window, controller, logs = self.start_gui_match(
                 "hold", None, time_mode="byoyomi", lose_on_time=True,
@@ -719,13 +711,13 @@ class EngineCommunicationTest(unittest.TestCase):
             with self.subTest(stopping=stopping):
                 worker_time = Mock(return_value=0)
                 mode = "stop_reply_then_exit" if stopping else "move_then_exit"
-                with patch("source.engine.ai_worker.monotonic_ns", worker_time):
+                with patch("source.engine.usi_transport.monotonic_ns", worker_time):
                     window, controller, logs = self.start_gui_match(mode, None, time_mode="none")
                     player = controller.black_player
                     if stopping:
                         self.wait_until(lambda: any("探索応答期限: go 送信から 30000 ms" in line for line in logs))
                         worker_time.return_value = 30_000_000_000
-                        QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+                        player._worker._transport._check_deadline()
                     self.wait_until(lambda: not controller._engines)
                     self.assertTrue(controller.is_ended())
                     self.assertFalse(player.is_busy)
@@ -877,19 +869,12 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def test_exit_before_gui_delivery_records_unsent_gameover(self):
         release = self.release_file()
-        finished = Event()
-        finish = AIWorker._finish
-
-        def observe_finish(worker):
-            finish(worker)
-            finished.set()
-
-        with patch.object(AIWorker, "_finish", observe_finish):
+        with self.subTest("exit before delivery"):
             _, controller, logs = self.start_gui_match("gated_resign_exit", None, release=release, time_mode="none")
             match = controller.match_controller
             self.wait_until(lambda: match.state == GameState.WAIT_AI)
             release.touch()
-            self.assertTrue(finished.wait(4))
+            self.assertTrue(wait_for_transport_event(controller.black_player._worker._transport, Kind.FINISHED, 4))
             self.assertIsNone(match.result)
             self.wait_until(lambda: match.is_ended() and not controller._engines)
         self.assertEqual(match.result.reason, EndReason.RESIGNATION)
@@ -900,16 +885,16 @@ class EngineCommunicationTest(unittest.TestCase):
         gui_time = Mock(return_value=0.0)
         published = Event()
         allow_response = Event()
-        handle_bestmove = AIWorker._on_bestmove
+        handle_bestmove = MatchTransport._receive
 
-        def observe_bestmove(worker, text):
-            if text == "resign":
+        def observe_bestmove(worker, line, received, clock_ns):
+            if line == "bestmove resign":
                 allow_response.wait(4)
-            handle_bestmove(worker, text)
-            if text == "resign":
+            handle_bestmove(worker, line, received, clock_ns)
+            if line == "bestmove resign":
                 published.set()
 
-        with (patch.object(AIWorker, "_on_bestmove", observe_bestmove),
+        with (patch.object(MatchTransport, "_receive", observe_bestmove),
               patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
             window, controller, logs = self.start_gui_match(
                 "resign", None, time_mode="byoyomi", lose_on_time=True, black_byoyomi_ms=100,
@@ -1092,14 +1077,15 @@ class EngineCommunicationTest(unittest.TestCase):
         for operation in operations:
             with self.subTest(operation=operation):
                 reached_quit, release_quit = Event(), Event()
-                send_quit = AIWorker._send_quit
+                send_quit = MatchTransport._send
 
-                def delay_quit(worker):
-                    reached_quit.set()
-                    release_quit.wait(4)
-                    send_quit(worker)
+                def delay_quit(worker, stream, command):
+                    if command == "quit":
+                        reached_quit.set()
+                        release_quit.wait(4)
+                    send_quit(worker, stream, command)
 
-                with patch.object(AIWorker, "_send_quit", delay_quit):
+                with patch.object(MatchTransport, "_send", delay_quit):
                     window, controller, _ = self.start_gui_match(
                         "repetition", "repetition", time_mode="none", automatic_restart=True,
                         repetition_adjudication=Adjudication.RESTART,
@@ -1207,20 +1193,19 @@ class EngineCommunicationTest(unittest.TestCase):
         entered = Event()
         release_worker = Event()
         overdue = []
-        handle_bestmove = AIWorker._on_bestmove
+        handle_bestmove = MatchTransport._receive
 
-        def pause_bestmove(worker, text):
-            if worker.state == EngineState.STOPPING:
+        def pause_bestmove(worker, line, received, clock_ns):
+            if worker.state is State.STOPPING and line.startswith("bestmove "):
                 entered.set()
                 release_worker.wait(4)
-                overdue.append(worker._deadline.remainingTime() == 0)
+                overdue.append(worker.state is State.QUITTING and worker._failed)
                 if timer_first:
-                    worker._on_timeout()
-            if worker.state in (EngineState.SEARCHING, EngineState.STOPPING):
-                handle_bestmove(worker, text)
+                    worker._check_deadline()
+            handle_bestmove(worker, line, received, clock_ns)
 
         gui_time = Mock(return_value=0.0)
-        with (patch.object(AIWorker, "_on_bestmove", pause_bestmove),
+        with (patch.object(MatchTransport, "_receive", pause_bestmove),
               patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
             window, controller, logs = self.start_gui_match(
                 "hold", None, stop_ms=100, time_mode="byoyomi", lose_on_time=True,
@@ -1258,18 +1243,16 @@ class EngineCommunicationTest(unittest.TestCase):
         for action in ("interrupt", "replace", "close"):
             with self.subTest(action=action):
                 worker_time = Mock(return_value=0)
-                with patch("source.engine.ai_worker.monotonic_ns", worker_time):
+                with patch("source.engine.usi_transport.monotonic_ns", worker_time):
                     window, controller, logs = self.start_gui_match(
                         "hold", None, time_mode="none",
                         black_search_settings=SearchSettings(SearchMode.NODES, 372_000, 60_000),
                     )
                     player = controller.black_player
-                    queued_error = Event()
-                    player._worker.error.connect(lambda *_: queued_error.set(), Qt.ConnectionType.DirectConnection)
                     self.wait_until(lambda: any("探索応答期限: go 送信から 60000 ms" in line for line in logs))
                     worker_time.return_value = 60_000_000_000
-                    QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
-                    self.assertTrue(queued_error.wait(2))
+                    player._worker._transport._check_deadline()
+                    self.assertTrue(wait_for_transport_event(player._worker._transport, Kind.ERROR))
                     self.assertEqual(controller.match_controller.state, GameState.WAIT_AI)
                     if action == "replace":
                         controller.new_game_from_settings({"time_mode": "none"})
@@ -1316,12 +1299,12 @@ class EngineCommunicationTest(unittest.TestCase):
         for close_window in (False, True):
             with self.subTest(close_window=close_window):
                 worker_time = Mock(return_value=0)
-                with patch("source.engine.ai_worker.monotonic_ns", worker_time):
+                with patch("source.engine.usi_transport.monotonic_ns", worker_time):
                     window, controller, logs = self.start_gui_match("no_stop", None, time_mode="none")
                     player = controller.black_player
                     self.wait_until(lambda: any("探索応答期限: go 送信から 30000 ms" in line for line in logs))
                     worker_time.return_value = 30_000_000_000
-                    QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+                    player._worker._transport._check_deadline()
                     self.wait_until(lambda: "[black] > stop" in logs and controller.is_ended())
                     self.assertTrue(player.is_busy)
                     if close_window:
@@ -1329,7 +1312,7 @@ class EngineCommunicationTest(unittest.TestCase):
                     else:
                         controller.new_game_from_settings({"black_player": "Human", "white_player": "Human"})
                     worker_time.return_value += 1_000_000_000
-                    QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+                    player._worker._transport._check_deadline()
                     if close_window:
                         self.wait_until(lambda: not window.isVisible())
                     else:
@@ -1366,7 +1349,7 @@ class EngineCommunicationTest(unittest.TestCase):
             white_search_settings=SearchSettings(SearchMode.MOVETIME, 300),
         )
         players = (controller.black_player, controller.white_player)
-        threads = tuple(player._thread for player in players)
+        threads = tuple(player._worker._transport for player in players)
         self.wait_until(lambda: len(controller.position.get_move_history()) >= 4)
         history = [move.to_usi() for move in controller.position.get_move_history()]
         all_pids = set()
@@ -1392,7 +1375,7 @@ class EngineCommunicationTest(unittest.TestCase):
             self.assertTrue(any(line.startswith(f"[{side}] 探索応答期限: go 送信から {timeout_ms} ms")
                                 for line in logs))
         self.assertEqual(len(all_pids), 2)
-        self.assertEqual(tuple(player._thread for player in players), threads)
+        self.assertEqual(tuple(player._worker._transport for player in players), threads)
 
     def test_invalid_match_settings_do_not_interrupt_an_active_fixed_search(self):
         _, controller, logs = self.start_gui_match(
@@ -1466,7 +1449,7 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def test_fixed_node_search_uses_its_watchdog_and_recovers_after_expiry(self):
         worker_time = Mock(return_value=0)
-        with patch("source.engine.ai_worker.monotonic_ns", worker_time):
+        with patch("source.engine.usi_transport.monotonic_ns", worker_time):
             _, controller, logs = self.start_gui_match(
                 "hold", None, time_mode="none",
                 black_search_settings=SearchSettings(SearchMode.NODES, 372_000, 60_000),
@@ -1474,10 +1457,10 @@ class EngineCommunicationTest(unittest.TestCase):
             self.wait_until(lambda: any("< info string searching go nodes 372000" in line for line in logs))
             player = controller.black_player
             worker_time.return_value = 31_000_000_000
-            QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.BlockingQueuedConnection)
+            player._worker._transport._check_deadline()
             self.assertEqual(controller.match_controller.state, GameState.WAIT_AI)
             worker_time.return_value = 60_000_000_000
-            QMetaObject.invokeMethod(player._worker, "_on_timeout", Qt.ConnectionType.QueuedConnection)
+            player._worker._transport._check_deadline()
             self.wait_until(lambda: not controller._engines)
             self.assertTrue(controller.is_ended())
             self.assertFalse(player.is_busy)
@@ -1516,12 +1499,12 @@ class EngineCommunicationTest(unittest.TestCase):
         match = controller.match_controller
         self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
         player = controller.white_player
-        thread = player._thread
+        thread = player._worker._transport
         king = Move(None, "6f", drop_piece="K")
         self.assertTrue(controller.submit_human_move(king))
         self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
         controller.undo_move()
-        self.assertIs(controller.white_player._thread, thread)
+        self.assertIs(controller.white_player._worker._transport, thread)
         self.assertEqual(controller.position.get_move_history(), [])
         self.assertTrue(controller.submit_human_move(king))
         self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
@@ -1602,12 +1585,12 @@ class EngineCommunicationTest(unittest.TestCase):
         _, controller, logs = self.start_gui_match(None, "normal")
         match = controller.match_controller
         self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
-        thread = controller.white_player._thread
+        thread = controller.white_player._worker._transport
         self.assertTrue(controller.submit_human_move(Move(None, "6f", drop_piece="K")))
         self.wait_until(lambda: len(controller.position.get_move_history()) == 2)
         controller.undo_move()
         self.assertEqual(controller.position.get_move_history(), [])
-        self.assertIs(controller.white_player._thread, thread)
+        self.assertIs(controller.white_player._worker._transport, thread)
         self.assertEqual(logs.count("[white] > usinewgame"), 1)
 
     def test_fischer_two_ply_undo_restores_banks_during_play_and_after_timeout(self):
@@ -1629,7 +1612,7 @@ class EngineCommunicationTest(unittest.TestCase):
         self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
         self.assertEqual(clock.visible_remaining_ms("black"), 500)
         old_player = controller.white_player
-        old_thread = old_player._thread
+        old_thread = old_player._worker._transport
         match_id = match._match_id
 
         monotonic.return_value = 10.125
@@ -1654,7 +1637,7 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertEqual(clock.remaining_ms, balances_after_pair)
         self.assertEqual(clock.visible_remaining_ms("black"), 875)
         self.assertEqual(window.move_list_widget.count(), 2)
-        self.assertIs(controller.white_player._thread, old_thread)
+        self.assertIs(controller.white_player._worker._transport, old_thread)
 
         monotonic.return_value = 11.0
         self.assertTrue(controller.submit_human_move(third_move))

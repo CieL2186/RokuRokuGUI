@@ -189,6 +189,7 @@ class RecordAnalysisPanel(QWidget):
         super().__init__()
         self._selected = 0
         self._processing: int | None = None
+        self._table_revision: int | None = None
         self._expanded: QDialog | None = None
         self._expanded_graph: RecordAnalysisGraph | None = None
         self._pv_selection: tuple[int, int, int] | None = None
@@ -405,8 +406,9 @@ class RecordAnalysisPanel(QWidget):
             self.table_model.set_analysis(analysis)
             self._select_row()
             self.graph.series = self._series(analysis, win_rate=self.graph_mode.currentData())
-        else:
+        elif analysis is not None and self._table_revision != analysis.revision:
             self.table_model.update_result(self._processing)
+        self._table_revision = analysis.revision if analysis is not None else None
         self._processing = controller.current_ply
         self.start_button.setEnabled(not file_busy and not controller.busy and state in (
             RecordAnalysisState.IDLE, RecordAnalysisState.COMPLETE, RecordAnalysisState.FAILED,
@@ -462,15 +464,13 @@ class RecordAnalysisPanel(QWidget):
             label = "配置手数"
         metric = _win_rate_point if win_rate else _plot_point
         title = "棋譜解析　先手勝率" if win_rate else "棋譜解析　先手基準 cp"
-        return TimelineSeries(title, label, replay.total_plies, boundary, lambda ply: metric(analysis, ply), win_rate)
+        return TimelineSeries(title, label, replay.total_plies, boundary, lambda ply: metric(analysis, ply),
+                              win_rate, lambda: analysis.revision)
 
     def _update_graphs(self) -> None:
-        self.graph.selected = self._selected
-        self.graph.update()
+        self.graph.set_series(self.graph.series, self._selected)
         if self._expanded_graph is not None:
-            self._expanded_graph.series = self.graph.series
-            self._expanded_graph.selected = self._selected
-            self._expanded_graph.update()
+            self._expanded_graph.set_series(self.graph.series, self._selected)
 
     def _show_details(self) -> None:
         analysis = self.table_model.analysis
@@ -478,6 +478,7 @@ class RecordAnalysisPanel(QWidget):
             self._pv_timer.stop()
             self._pv.cancel()
             self._pv_selection = None
+            self._pv_requests.clear()
             if analysis is None:
                 self.details.clear()
             return

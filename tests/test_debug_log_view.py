@@ -363,7 +363,8 @@ class DebugLogDuringMatchTest(unittest.TestCase):
 
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            window = MainWindow(kifu_settings=QSettings(str(root / "prefs.ini"), QSettings.Format.IniFormat))
+            settings = QSettings(str(root / "prefs.ini"), QSettings.Format.IniFormat)
+            window = MainWindow(kifu_settings=settings)
             game, actions = window.controller, window.file_actions
             debug, match = window.debug_window, game.match_controller
             window.show()
@@ -415,3 +416,4 @@ class DebugLogDuringMatchTest(unittest.TestCase):
                     app.processEvents()
                 finally:
                     destroy_widgets(window, debug)
+                    settings.sync()

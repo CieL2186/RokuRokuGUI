@@ -261,6 +261,21 @@ class AnalysisGuiTest(unittest.TestCase):
         self.assertEqual(replay.ply, 11)
         self.assertTrue(self.window.board_widget.input_enabled)
 
+    def test_leaving_study_releases_hidden_variation_and_preview_rows(self):
+        replay = self.v2(plies=16)
+        study = self.enter("normal", INFINITE)
+        self.wait(lambda: self.panel.preview_button.isEnabled() and self.panel._batch_ready)
+        self.panel.preview_button.click()
+        self.assertIsNotNone(study.preview)
+        self.assertGreater(self.nav.move_list.count(), replay.total_plies)
+        self.leave()
+        self.assertIsNone(self.nav._preview)
+        self.assertFalse(self.nav._extra_rows)
+        self.assertEqual(self.nav.move_list.count(), 0)
+        self.assertIs(self.window._replay, replay)
+        moves = self.window.replay_panel.move_list
+        self.assertEqual(moves.replay_ply_at(moves.currentRow()), replay.ply)
+
     def test_old_ki2_board_promotion_drop_and_save_original_record(self):
         replay = self.legacy()
         study = self.enter()

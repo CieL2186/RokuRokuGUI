@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
+from weakref import WeakMethod
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
@@ -538,10 +539,7 @@ class GameController:
         # 最初の ready を処理する前に、先後の待ち合わせ対象を確定する。
         self._awaiting_ready = set(players)
         for player in players:
-            player.ready.connect(self._on_engine_ready)
-            player.failed.connect(self._on_engine_failure)
-            player.pause_completed.connect(self._on_engine_pause_completed)
-            player.idle.connect(self._on_engine_idle)
+            self._connect_player(player)
         for player in players:
             if self._structured_log is not None:
                 player.set_structured_log(self._structured_log, LogContext(
@@ -552,6 +550,24 @@ class GameController:
                 player.start_engine()
             else:
                 player.start_engine(experimental_check=experimental_check)
+
+    def _connect_player(self, player: AIPlayer) -> None:
+        # PySide6 6.11 retains a weak callback for each bound method on this
+        # non-QObject controller even after the player is destroyed. Let the
+        # sender own plain functions that only weakly reference the receiver.
+        def forward(callback: Callable) -> Callable:
+            receiver = WeakMethod(callback)
+
+            def notify(*args) -> None:
+                if (slot := receiver()) is not None:
+                    slot(*args)
+
+            return notify
+
+        player.ready.connect(forward(self._on_engine_ready))
+        player.failed.connect(forward(self._on_engine_failure))
+        player.pause_completed.connect(forward(self._on_engine_pause_completed))
+        player.idle.connect(forward(self._on_engine_idle))
 
     def _on_engine_ready(self, player: AIPlayer) -> None:
         if (player not in self._awaiting_ready or self._engines.get(player.side) is not player
@@ -1576,14 +1592,14 @@ class AIPlayer(QObject):
             return None
         transport = worker._transport
         event = transport.pending_result(SearchKey(transport.generation, request.match_id, request.search_id))
-        return clock.received_elapsed_ms(event.at_ns, event.clock_ns) if event is not None else None
+        return clock.received_elapsed_ms(event.at_ns) if event is not None else None
 
     def _account_for_delivery(self, request: SearchRequest) -> None:
         worker = self._worker
         match = self.match_controller
-        if (worker is not None and worker.result_monotonic_ns is not None and match.match_clock is not None
+        if (worker is not None and worker.result_clock_ns is not None and match.match_clock is not None
                 and worker._last_completed_request == request and match.is_current_search(request)):
-            match.match_clock.received_elapsed_ms(worker.result_monotonic_ns, worker.result_clock_ns, delivered=True)
+            match.match_clock.received_elapsed_ms(worker.result_clock_ns, delivered=True)
 
     @Slot(object, object)
     def _on_move_ready(self, request: SearchRequest, move: Move) -> None:

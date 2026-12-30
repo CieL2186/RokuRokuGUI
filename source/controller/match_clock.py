@@ -112,28 +112,20 @@ class MatchClock:
         self.turn_resumed = False
         self.current_side = side
         self._turn_now = now or self._now
-        self.turn_started_at = (self._turn_now or time.monotonic)() if started_at is None else started_at
+        self.turn_started_at = (self._turn_now or time.perf_counter)() if started_at is None else started_at
 
-    def received_elapsed_ms(self, monotonic_ns: int, perf_counter_ns: int, *, delivered=False) -> int | None:
-        """Use the clock of this turn, including any segments before a pause."""
-        if self.turn_started_at is None or self._frozen_elapsed_ms is not None:
+    def received_elapsed_ms(self, received_ns: int, *, delivered: bool = False) -> int | None:
+        """Exclude queue latency while still charging post-delivery legality checks."""
+        if self.turn_started_at is None or self._frozen_elapsed_ms is not None or self._paused:
             return None
-        if self._turn_now is None:
-            received = monotonic_ns / 1e9
-            now = time.monotonic()
-        elif self._turn_now is getattr(time, "perf_counter", None):
-            received = perf_counter_ns / 1e9
-            now = self._turn_now()
-        else:
+        now = (self._turn_now or time.perf_counter)()
+        if not round(self.turn_started_at * 1e9) <= received_ns <= round(now * 1e9):
             return None
-        if self.turn_started_at <= received <= now:
-            elapsed_ns = self._elapsed_ns(received)
-            if delivered:
-                # Exclude queue latency only. Legality checks still run on the clock.
-                self._elapsed_before_segment_ns = elapsed_ns
-                self.turn_started_at = now
-            return elapsed_ns // 1_000_000
-        return None
+        elapsed_ns = self._elapsed_at_ns(received_ns)
+        if delivered:
+            self._elapsed_before_segment_ns = elapsed_ns
+            self.turn_started_at = now
+        return elapsed_ns // 1_000_000
 
     def elapsed_ms(self, *, now: float | None = None) -> int:
         if self._frozen_elapsed_ms is not None:
@@ -144,9 +136,12 @@ class MatchClock:
         if self.turn_started_at is None or self._paused:
             return self._elapsed_before_segment_ns
         if now is None:
-            now = (self._turn_now or time.monotonic)()
-        # Convert timestamps before subtraction, and keep fractional milliseconds across segments.
-        segment_ns = round(now * 1_000_000_000) - round(self.turn_started_at * 1_000_000_000)
+            now = (self._turn_now or time.perf_counter)()
+        return self._elapsed_at_ns(round(now * 1e9))
+
+    def _elapsed_at_ns(self, stamp_ns: int) -> int:
+        # Keep fractional milliseconds across segments of the same turn.
+        segment_ns = stamp_ns - round(self.turn_started_at * 1e9)
         return self._elapsed_before_segment_ns + max(0, segment_ns)
 
     def pause_current_turn(self, *, now: float | None = None) -> bool:
@@ -162,7 +157,7 @@ class MatchClock:
 
     def resume_current_turn(self, *, now: float | None = None) -> None:
         if self._paused:
-            self.turn_started_at = (self._turn_now or time.monotonic)() if now is None else now
+            self.turn_started_at = (self._turn_now or time.perf_counter)() if now is None else now
             self._paused = False
             self.turn_resumed = True
 

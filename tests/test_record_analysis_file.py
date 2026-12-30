@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from source.engine.analysis_files import AnalysisFiles, EvaluationFiles, analysis_digest
 from source.engine.search_info import CentipawnScore, MateScore, SearchEngine
@@ -100,6 +100,29 @@ class RecordAnalysisFileTest(unittest.TestCase):
                     for ply in range(prepared.total_plies + 1):
                         self.assertEqual(loaded.analysis.result(ply), model.result(ply))
                 self.assertEqual(source.read_bytes(), original)
+
+    def test_streamed_digest_matches_canonical_json_and_checks_cancellation(self):
+        from source.kifu.record_analysis_file import _payload_digest
+        for count in (0, 64, 65, 130):
+            payload = {"positions": [{"ply": i, "reason": "解析\n結果", "score": -i} for i in range(count)],
+                       "engine": {"author": "作者"}, "wdl_sources": [], "selection": {}, "settings": {}, "record": {}}
+            self.assertEqual(_payload_digest(payload, None), analysis_digest(payload))
+        cancelled = Mock()
+        cancelled.is_set.side_effect = (False, True)
+        with self.assertRaises(ReplayCancelled):
+            _payload_digest(payload, cancelled)
+
+    def test_cached_progress_rejects_bool_equal_to_a_valid_integer(self):
+        model = RecordAnalysis(history_replay(games_plies=16).prepared)
+        model.store_result(0, settled(model, 0, CentipawnScore(10, ScoreBound.EXACT)))
+        save_record_analysis(self.path, RecordAnalysisArchive(model, engine_profile()), None)
+        document = json.loads(self.path.read_bytes())
+        row = document["analysis"]["positions"][0]
+        row["progress"]["nodes"] = 1
+        row["candidates"][0]["progress"]["nodes"] = True
+        write_archive(self.path, document)
+        with self.assertRaises(RecordAnalysisFileError):
+            load_record_analysis(self.path, model.prepared)
 
     def test_record_identity_checks_start_placement_order_and_recorded_moves(self):
         model = RecordAnalysis(history_replay(games_plies=13).prepared)

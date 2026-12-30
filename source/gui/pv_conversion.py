@@ -41,6 +41,11 @@ class PVConversion:
     def cancel(self) -> None:
         if self._active is not None:
             self._active.cancel.set()
+            # The worker has its own reference to the original mapping. A cancelled
+            # job must never publish it, even if its future was already complete.
+            self._active.requests = {}
+            if self._active.future.done():
+                self._active = None
         self._converted.clear()
 
     def shutdown(self) -> None:
@@ -89,4 +94,4 @@ class PVConversion:
                     notation[request] = converted
             if converted is not None:
                 results[row] = converted
-        return results
+        return {} if cancel.is_set() else results

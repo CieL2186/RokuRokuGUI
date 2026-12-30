@@ -9,7 +9,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from qt_test_support import destroy_widgets, wait_for_qt
+from qt_test_support import destroy_main_window, wait_for_qt
 from source.controller.match_controller import GameState
 from source.core.move import Move
 from source.engine.ai_worker import AIWorker, EngineTimeouts
@@ -52,7 +52,7 @@ class PlacementFileGuiTest(unittest.TestCase):
             self.wait(lambda: not self.window.isVisible() and not self.saves.busy and not self.game._engines
                       and not self.window._replay_preparation.busy)
         self.assertFalse(list(self.root.rglob("*.tmp")))
-        destroy_widgets(self.window)
+        destroy_main_window(self.window)
 
     def place(self, moves):
         for move in moves:

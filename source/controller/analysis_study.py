@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from weakref import ref
+
 from source.controller.analysis_controller import AnalysisController, AnalysisEngine, AnalysisResult
 from source.engine.search_info import SearchSnapshot
 from source.engine.search_limits import AnalysisSearchSettings
@@ -14,7 +16,14 @@ class AnalysisStudy:
     def __init__(self, controller: AnalysisController, replay: ReplaySession | None = None) -> None:
         self._controller = controller
         self._engine_session_id: int | None = None
-        self.session = AnalysisSession(replay, on_change=self._on_position_changed)
+        # The session can outlive the study. Its callback must not retain the replay owner.
+        owner = ref(self)
+
+        def position_changed() -> None:
+            if (study := owner()) is not None:
+                study._on_position_changed()
+
+        self.session = AnalysisSession(replay, on_change=position_changed)
         self._preview: PVReplay | None = None
         self._preview_ply = 0
         self._resume_after_preview = False

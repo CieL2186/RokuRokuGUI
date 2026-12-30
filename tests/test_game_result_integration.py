@@ -12,7 +12,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from qt_test_support import run_events_for, wait_for_qt
+from qt_test_support import destroy_main_window, run_events_for, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import GameState
 from source.core.move import Move
@@ -46,6 +46,7 @@ class GameResultIntegrationTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.preferences = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
         self.window = MainWindow(kifu_settings=self.preferences)
+        self.addCleanup(destroy_main_window, self.window)
         self.window.show()
         self.game = self.window.controller
         self.match = self.game.match_controller

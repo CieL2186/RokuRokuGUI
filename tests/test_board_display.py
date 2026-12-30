@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import destroy_main_window, destroy_widgets
 from source.controller.end_settings import Adjudication
 from source.controller.match_clock import ClockResult
 from source.controller.match_controller import EndReason, GameState
@@ -116,6 +117,10 @@ class BoardDisplayTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def show(self, widget):
+        if isinstance(widget, MainWindow):
+            self.addCleanup(destroy_main_window, widget)
+        else:
+            self.addCleanup(destroy_widgets, widget)
         self.addCleanup(widget.close)
         widget.show()
         self.app.processEvents()
@@ -342,6 +347,7 @@ class LiveBoardDisplayTest(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
+        self.addCleanup(destroy_main_window, self.window)
         self.window.clock_timer.stop()
         self.window.show()
         self.app.processEvents()

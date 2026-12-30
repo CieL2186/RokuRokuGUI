@@ -5,7 +5,7 @@ import unittest
 
 from source.core.position import Position
 from source.engine.search_info import (
-    CentipawnScore, MateScore, SearchContext, SearchEngine, SearchInfoAccumulator, SearchPosition,
+    CentipawnScore, CompleteInfoBuffer, MateScore, SearchContext, SearchEngine, SearchInfoAccumulator, SearchPosition,
     normalize_score,
 )
 from source.engine.usi_parser import (
@@ -57,6 +57,21 @@ class SearchInfoTest(unittest.TestCase):
                 self.assertTrue(position.do_move(move_from_usi("K*6f")))
         return SearchContext(search_id, SearchEngine(7, USIIdentity(name="NNUE")),
                              SearchPosition.capture(position), len(position.move_history))
+
+    def test_repeated_long_tail_is_validated_per_rank_and_never_hides_malformed_rows(self):
+        buffer = CompleteInfoBuffer()
+        tail = " 1e1d 1a2c" * 100
+        first = "depth 8 score cp 50 multipv 1 nodes 100 pv B*6f" + tail
+        self.assertTrue(buffer.offer(first))
+        self.assertFalse(buffer.offer(first + " bad"))
+        self.assertFalse(buffer.offer(first + " "))
+        self.assertFalse(buffer.offer(first + " rrwdl"))
+        self.assertFalse(buffer.offer(first.replace("B*6f", "R*6f"), accepts_first_move=lambda t: False))
+        self.assertEqual(buffer.take(), (first,))
+        second = first.replace("cp 50", "cp -30").replace("nodes 100", "nodes 200")
+        self.assertTrue(buffer.offer(second))
+        self.assertEqual(buffer.take(), (second,))
+        self.assertFalse(buffer.offer(second.replace("multipv 1", "multipv 99")))
 
     def test_real_placement_pv_and_all_progress_fields(self):
         info = self.info(PLACEMENT)

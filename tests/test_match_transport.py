@@ -101,12 +101,12 @@ class MatchTransportTest(unittest.TestCase):
                 now = Mock(return_value=10.0)
                 receive = MatchTransport._receive
 
-                def stamp(transport, line, received, clock_ns):
+                def stamp(transport, line, received):
                     if line.startswith("bestmove "):
                         received = 10_000_000_000 + received_ms * 1_000_000
-                    receive(transport, line, received, clock_ns)
+                    receive(transport, line, received)
 
-                with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=now)),
+                with (patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=now)),
                       patch.object(MatchTransport, "_receive", stamp)):
                     worker = self.start(time_mode="increment", lose_on_time=True,
                                         black_increment_ms=125, white_increment_ms=500,

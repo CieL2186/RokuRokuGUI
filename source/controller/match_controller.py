@@ -355,15 +355,12 @@ class MatchController:
             return
 
         side = self.position.get_side_to_move()
-        started_at = None
-        if not player.is_human and self._ai_move_min_ms:
-            started_at = self._now()
+        paced = not player.is_human and self._ai_move_min_ms > 0
+        started_at = self._now() if paced else None
+        if paced:
             self._ai_move_due_at = started_at + self._ai_move_min_ms / 1000
         if self.match_clock is not None:
-            if started_at is None:
-                self.match_clock.start_turn(side)
-            else:
-                self.match_clock.start_turn(side, started_at=started_at, now=self._now)
+            self.match_clock.start_turn(side, started_at=started_at, now=self._now if paced else None)
 
         self._turn_id += 1
         if player.is_human:

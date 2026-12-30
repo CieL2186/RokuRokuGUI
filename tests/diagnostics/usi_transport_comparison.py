@@ -122,13 +122,13 @@ def run(backend, name, directory):
             elif event.kind is Kind.READY:
                 ready.append(event.pid)
             elif event.kind is Kind.GO:
-                sent.append(event.clock_ns)
+                sent.append(event.at_ns)
             elif event.kind is Kind.BESTMOVE:
-                received.append(event.clock_ns)
+                received.append(event.at_ns)
                 moves.append(event.text.split()[0])
                 trace.append(event.update.snapshot)
             elif event.kind is Kind.STOPPED:
-                received.append(event.clock_ns)
+                received.append(event.at_ns)
                 stopped.append(event.key)
             elif event.kind is Kind.ERROR:
                 errors.append(event.text)

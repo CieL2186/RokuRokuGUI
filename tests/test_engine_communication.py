@@ -5,15 +5,16 @@ from pathlib import Path
 import sys
 import time
 import unittest
+import weakref
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal
 from PySide6.QtWidgets import QApplication
 
-from source.controller.game_controller import AIPlayer
+from source.controller.game_controller import AIPlayer, GameController
 from source.controller.end_settings import Adjudication
 from source.controller.match_clock import MatchClock
 from source.controller.match_controller import EndReason, GameState, MatchController, MatchOutcome, SearchRequest
@@ -26,7 +27,7 @@ from source.engine.usi_transport import _lines
 from transport_fixture import with_mailbox
 from source.gui.main_window import MainWindow
 from source.engine.usi_transport import Kind, State
-from qt_test_support import wait_for_transport_event, run_events_for, show_before_engine_start, wait_for_qt
+from qt_test_support import destroy_main_window, wait_for_transport_event, run_events_for, show_before_engine_start, wait_for_qt
 from test_impasse import contested_position
 
 
@@ -53,6 +54,16 @@ class EngineCommunicationTest(unittest.TestCase):
         # Deliver pending notifications and check the settled state as before.
         run_events_for(1)
         self.assertTrue(predicate(), "Expected Qt event did not arrive")
+
+    def test_destroyed_players_do_not_accumulate_controller_callbacks(self):
+        controller = GameController(object())
+        before = weakref.getweakrefcount(controller)
+        for _ in range(20):
+            player = AIPlayer("black", "engine")
+            controller._connect_player(player)
+            player.deleteLater()
+            QCoreApplication.sendPostedEvents(player, QEvent.Type.DeferredDelete)
+        self.assertEqual(weakref.getweakrefcount(controller), before)
 
     def test_player_keeps_references_until_worker_thread_joins(self):
         player = AIPlayer("black", "engine")
@@ -265,6 +276,7 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def test_ai_vs_ai_reuses_both_engines_and_window_closes(self):
         window = MainWindow()
+        self.addCleanup(destroy_main_window, window)
         logs = []
         window.controller._debug_log_callback = logs.append
         show_before_engine_start(window)
@@ -314,6 +326,7 @@ class EngineCommunicationTest(unittest.TestCase):
     def start_gui_match(self, black, white, *, release=None, initialization_ms=5000, stop_ms=1000,
                         position=None, **settings):
         window = MainWindow()
+        self.addCleanup(destroy_main_window, window)
         show_before_engine_start(window)
         controller = window.controller
         logs = []
@@ -454,8 +467,8 @@ class EngineCommunicationTest(unittest.TestCase):
             with self.subTest(lose_on_time=lose_on_time):
                 gui_time = Mock(return_value=0.0)
                 worker_time = Mock(return_value=0)
-                with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time)),
-                      patch("source.engine.usi_transport.monotonic_ns", worker_time)):
+                with (patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=gui_time)),
+                      patch("source.engine.usi_transport.perf_counter_ns", worker_time)):
                     window, controller, logs = self.start_gui_match(
                         "hold", "normal", time_mode="byoyomi", lose_on_time=lose_on_time,
                         black_byoyomi_ms=125, white_byoyomi_ms=500,
@@ -509,7 +522,7 @@ class EngineCommunicationTest(unittest.TestCase):
                     monotonic.return_value = elapsed
                     return "position startpos"
 
-                with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=monotonic)),
+                with (patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=monotonic)),
                       patch.object(match, "get_position_command", side_effect=build_position)):
                     match.new_game()
                 self.assertEqual(bool(searches), should_search)
@@ -539,8 +552,8 @@ class EngineCommunicationTest(unittest.TestCase):
         release = self.release_file()
         use_gui_time = Mock(return_value=0.0)
         use_worker_time = Mock(return_value=0)
-        with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=use_gui_time)),
-              patch("source.engine.usi_transport.monotonic_ns", use_worker_time)):
+        with (patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=use_gui_time)),
+              patch("source.engine.usi_transport.perf_counter_ns", use_worker_time)):
             window, controller, logs = self.start_gui_match(
                 "gated_move", None, release=release, time_mode="increment", lose_on_time=lose_on_time,
                 black_increment_ms=125, white_increment_ms=500,
@@ -634,7 +647,7 @@ class EngineCommunicationTest(unittest.TestCase):
                 release_worker.wait(4)
 
         with (patch.object(MatchTransport, "_send", pause_after_write),
-              patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
+              patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=gui_time))):
             window, controller, logs = self.start_gui_match(
                 "hold", None, time_mode="byoyomi", lose_on_time=True,
                 black_byoyomi_ms=125, white_byoyomi_ms=500,
@@ -711,7 +724,7 @@ class EngineCommunicationTest(unittest.TestCase):
             with self.subTest(stopping=stopping):
                 worker_time = Mock(return_value=0)
                 mode = "stop_reply_then_exit" if stopping else "move_then_exit"
-                with patch("source.engine.usi_transport.monotonic_ns", worker_time):
+                with patch("source.engine.usi_transport.perf_counter_ns", worker_time):
                     window, controller, logs = self.start_gui_match(mode, None, time_mode="none")
                     player = controller.black_player
                     if stopping:
@@ -732,7 +745,7 @@ class EngineCommunicationTest(unittest.TestCase):
             for action in ("interrupt", "replace", "close"):
                 with self.subTest(timer_first=timer_first, action=action):
                     gui_time = Mock(return_value=0.0)
-                    with patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time)):
+                    with patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=gui_time)):
                         window, controller, logs = self.start_gui_match(
                             "hold", "normal", time_mode="byoyomi", lose_on_time=True,
                             black_byoyomi_ms=125, white_byoyomi_ms=500,
@@ -887,15 +900,15 @@ class EngineCommunicationTest(unittest.TestCase):
         allow_response = Event()
         handle_bestmove = MatchTransport._receive
 
-        def observe_bestmove(worker, line, received, clock_ns):
+        def observe_bestmove(worker, line, received):
             if line == "bestmove resign":
                 allow_response.wait(4)
-            handle_bestmove(worker, line, received, clock_ns)
+            handle_bestmove(worker, line, received)
             if line == "bestmove resign":
                 published.set()
 
         with (patch.object(MatchTransport, "_receive", observe_bestmove),
-              patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
+              patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=gui_time))):
             window, controller, logs = self.start_gui_match(
                 "resign", None, time_mode="byoyomi", lose_on_time=True, black_byoyomi_ms=100,
             )
@@ -1195,18 +1208,18 @@ class EngineCommunicationTest(unittest.TestCase):
         overdue = []
         handle_bestmove = MatchTransport._receive
 
-        def pause_bestmove(worker, line, received, clock_ns):
+        def pause_bestmove(worker, line, received):
             if worker.state is State.STOPPING and line.startswith("bestmove "):
                 entered.set()
                 release_worker.wait(4)
                 overdue.append(worker.state is State.QUITTING and worker._failed)
                 if timer_first:
                     worker._check_deadline()
-            handle_bestmove(worker, line, received, clock_ns)
+            handle_bestmove(worker, line, received)
 
         gui_time = Mock(return_value=0.0)
         with (patch.object(MatchTransport, "_receive", pause_bestmove),
-              patch("source.controller.match_clock.time", SimpleNamespace(monotonic=gui_time))):
+              patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=gui_time))):
             window, controller, logs = self.start_gui_match(
                 "hold", None, stop_ms=100, time_mode="byoyomi", lose_on_time=True,
                 black_byoyomi_ms=125, white_byoyomi_ms=500,
@@ -1243,7 +1256,7 @@ class EngineCommunicationTest(unittest.TestCase):
         for action in ("interrupt", "replace", "close"):
             with self.subTest(action=action):
                 worker_time = Mock(return_value=0)
-                with patch("source.engine.usi_transport.monotonic_ns", worker_time):
+                with patch("source.engine.usi_transport.perf_counter_ns", worker_time):
                     window, controller, logs = self.start_gui_match(
                         "hold", None, time_mode="none",
                         black_search_settings=SearchSettings(SearchMode.NODES, 372_000, 60_000),
@@ -1299,7 +1312,7 @@ class EngineCommunicationTest(unittest.TestCase):
         for close_window in (False, True):
             with self.subTest(close_window=close_window):
                 worker_time = Mock(return_value=0)
-                with patch("source.engine.usi_transport.monotonic_ns", worker_time):
+                with patch("source.engine.usi_transport.perf_counter_ns", worker_time):
                     window, controller, logs = self.start_gui_match("no_stop", None, time_mode="none")
                     player = controller.black_player
                     self.wait_until(lambda: any("探索応答期限: go 送信から 30000 ms" in line for line in logs))
@@ -1432,7 +1445,7 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def test_gui_time_loss_stops_an_unchanged_fixed_search(self):
         monotonic = Mock(return_value=0.0)
-        with patch("source.controller.match_clock.time", SimpleNamespace(monotonic=monotonic)):
+        with patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=monotonic)):
             _, controller, logs = self.start_gui_match(
                 "hold", None, time_mode="byoyomi", black_byoyomi_ms=125, lose_on_time=True,
                 black_search_settings=SearchSettings(SearchMode.MOVETIME, 300),
@@ -1449,7 +1462,7 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def test_fixed_node_search_uses_its_watchdog_and_recovers_after_expiry(self):
         worker_time = Mock(return_value=0)
-        with patch("source.engine.usi_transport.monotonic_ns", worker_time):
+        with patch("source.engine.usi_transport.perf_counter_ns", worker_time):
             _, controller, logs = self.start_gui_match(
                 "hold", None, time_mode="none",
                 black_search_settings=SearchSettings(SearchMode.NODES, 372_000, 60_000),
@@ -1532,7 +1545,9 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertFalse(any("> gameover" in line for line in logs))
 
         controller.undo_move()
-        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        # READY and the legacy log are drained separately by the GUI poller.
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN
+                        and logs.count("[white] > usinewgame") == 2)
         self.assertGreater(match._match_id, old_match_id)
         self.assertEqual(controller.white_player.search_settings, settings)
         self.assertIsNot(controller.white_player, player)
@@ -1562,7 +1577,8 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertTrue(old.is_busy)
         self.assertIn("回収中", window.status_label.text())
         self.assertEqual(len(controller.position.get_move_history()), 2)
-        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN
+                        and logs.count("[white] > usinewgame") == 2)
         self.assertFalse(old.is_busy)
         self.assertIsNot(controller.white_player, old)
         self.assertGreater(match._match_id, match_id)
@@ -1595,7 +1611,7 @@ class EngineCommunicationTest(unittest.TestCase):
 
     def test_fischer_two_ply_undo_restores_banks_during_play_and_after_timeout(self):
         monotonic = Mock(return_value=0.0)
-        clock_time = patch("source.controller.match_clock.time", SimpleNamespace(monotonic=monotonic))
+        clock_time = patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=monotonic))
         clock_time.start()
         self.addCleanup(clock_time.stop)
         release = self.release_file()
@@ -1658,7 +1674,8 @@ class EngineCommunicationTest(unittest.TestCase):
         self.assertIsNone(clock.turn_started_at)
         self.assertFalse(controller.check_timeout())
         release.touch()
-        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN)
+        self.wait_until(lambda: match.state == GameState.WAIT_HUMAN
+                        and logs.count("[white] > usinewgame") == 2)
         self.assertEqual(clock.turn_started_at, 20.0)
         self.assertEqual(clock.visible_remaining_ms("black"), 875)
         self.assertEqual(logs.count("[white] > usinewgame"), 2)

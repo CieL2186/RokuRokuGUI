@@ -11,6 +11,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QSettings, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from qt_test_support import destroy_main_window
 from source.controller.match_controller import EndReason, GameState
 from source.core.move import Move
 from source.debug_log import LogKind
@@ -39,6 +40,7 @@ class PauseResumeGuiTest(unittest.TestCase):
         self.root = Path(temporary.name)
         settings = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
         self.window = MainWindow(kifu_settings=settings)
+        self.addCleanup(destroy_main_window, self.window)
         self.game = self.window.controller
         self.match = self.game.match_controller
         self.files = self.window.file_actions

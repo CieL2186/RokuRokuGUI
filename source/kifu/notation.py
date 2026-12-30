@@ -106,17 +106,21 @@ def _classify_candidates(
         raise Ki2NoLegalMoveError("KI2の着手は配置完了後の局面で使用してください。")
 
     from_squares: dict[str, list[Move]] = {}
-    drop = None
-    for move in position.iter_legal_moves():
-        if move.to_square != target:
+    # Only moves of this kind to this square can affect KI2 disambiguation.
+    # Use the normal legality check for the remaining candidates, including drops.
+    side = position.get_side_to_move()
+    for square, board_piece in position.board.items():
+        if board_piece is None or rules.get_piece_side(board_piece) != side or _piece_kind(board_piece) != piece:
             continue
-        if move.from_square is None:
-            if move.drop_piece == piece:
-                drop = move
-        else:
-            board_piece = position.get_piece_at(move.from_square)
-            if board_piece is not None and _piece_kind(board_piece) == piece:
-                from_squares.setdefault(move.from_square, []).append(move)
+        for move in rules.generate_pseudo_legal_moves_from(position, square, side):
+            if move.to_square == target and position.is_legal_move(move):
+                from_squares.setdefault(square, []).append(move)
+
+    drop = None
+    if piece in _PROMOTABLE or piece == "G":
+        candidate = Move(None, target, drop_piece=piece)
+        if position.is_legal_move(candidate):
+            drop = candidate
 
     # Normalize coordinates to the mover's perspective before comparing origins.
     orientation = 1 if position.get_side_to_move() == "black" else -1

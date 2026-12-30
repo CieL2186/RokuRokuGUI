@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from real_wdl_gui import MatchTransport, QApplication, MainWindow, QSettings, QTimer, inspect_trace, is_running, require
 from stage4_runtime import process_memory, thread_counts
+from qt_test_support import destroy_main_window
 
 from PySide6.QtCore import Qt
 
@@ -416,6 +417,8 @@ def main():
             window.resize(1120, 870)
             window.show()
             Condition(window, package, records, output, name == "B").run(args.seconds, args.min_games)
+            destroy_main_window(window)
+            assert not app.allWidgets(), "Remaining WDL verification widgets"
         assert not root.exists()
     assert verify_package(args.distribution) == hashes
 

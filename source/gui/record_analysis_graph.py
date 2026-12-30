@@ -7,7 +7,7 @@ from html import escape
 from math import floor
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
 
@@ -46,6 +46,7 @@ class TimelineSeries:
     placement_boundary: int | None
     point_at: Callable[[int], PlotPoint]
     win_rate: bool = False
+    revision: Callable[[], int] | None = None
 
 
 _SYMBOLS = {PlotMark.MISSING: "○", PlotMark.PENDING: "·", PlotMark.FAILED: "×", PlotMark.EXCLUDED: "□",
@@ -65,6 +66,16 @@ class RecordAnalysisGraph(QWidget):
         self.series: TimelineSeries | None = None
         self.selected: int | None = None
         self.fixed_limit: int | None = None
+        self._pixmap: QPixmap | None = None
+        self._render_key: tuple | None = None
+        self._limit = 1000
+
+    def set_series(self, series: TimelineSeries | None, selected: int) -> None:
+        if self._render_key is not None and self._render_key[0] is not series:
+            self._pixmap = self._render_key = None
+        self.series = series
+        self.selected = selected
+        self.update()
 
     def sizeHint(self) -> QSize:
         return QSize(500, 162)
@@ -90,26 +101,70 @@ class RecordAnalysisGraph(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        palette = self.palette()
-        base = palette.color(QPalette.ColorRole.Base)
-        ink = palette.color(QPalette.ColorRole.Text)
-        guide = palette.color(QPalette.ColorRole.Mid)
-        line = QColor("#76d8e5" if base.lightness() < 128 else "#006477")
-        painter.fillRect(self.rect(), base)
-        painter.setPen(ink)
-        if self.series is None:
+        series = self.series
+        if series is None:
+            self._pixmap = self._render_key = None
+            painter.fillRect(self.rect(), self.palette().color(QPalette.ColorRole.Base))
+            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "開始すると解析結果を表示します")
             return
         axis = self._axis()
         if axis.width() <= 0 or axis.height() <= 0:
             return
 
+        ratio = self.devicePixelRatioF()
+        width, height = round(self.width() * ratio), round(self.height() * ratio)
+        key = (series, series.revision() if series.revision else None, self.fixed_limit,
+               width, height, ratio, self.palette().cacheKey(), self.font().key())
+        if width * height > 4_194_304:
+            self._pixmap = self._render_key = None
+            self._render(painter, axis)
+        else:
+            if self._pixmap is None or key != self._render_key:
+                pixmap = QPixmap(width, height)
+                pixmap.setDevicePixelRatio(ratio)
+                with QPainter(pixmap) as target:
+                    target.setFont(self.font())
+                    self._render(target, axis)
+                self._pixmap, self._render_key = pixmap, key
+            painter.drawPixmap(0, 0, self._pixmap)
+
+        ink = self.palette().color(QPalette.ColorRole.Text)
+        painter.setPen(ink)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         height = painter.fontMetrics().height()
-        title = self.series.title
+        title = series.title
         if self.selected is not None:
             title += f"　｜　選択 {self.selected}手"
+            x = self._x(axis, self.selected)
+            painter.setPen(QPen(ink, 1, Qt.PenStyle.DotLine))
+            painter.drawLine(QPointF(x, axis.top()), QPointF(x, axis.bottom() + height))
+            point = series.point_at(self.selected)
+            if point.value is not None:
+                location = self._location(axis, x, point.value, self._limit)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(ink, 1.6))
+                painter.drawEllipse(location, 7, 7)
+            painter.setPen(ink)
         painter.drawText(6, height, title)
+
+    def _location(self, axis: QRectF, x: float, value: int, limit: int) -> QPointF:
+        if self.series.win_rate:
+            y = axis.bottom() - value / limit * axis.height()
+        else:
+            clipped = max(-limit, min(limit, value))
+            y = axis.center().y() - clipped / limit * axis.height() / 2
+        return QPointF(x, y)
+
+    def _render(self, painter: QPainter, axis: QRectF) -> None:
+        palette = self.palette()
+        base = palette.color(QPalette.ColorRole.Base)
+        ink = palette.color(QPalette.ColorRole.Text)
+        guide = palette.color(QPalette.ColorRole.Mid)
+        line = QColor("#76d8e5" if base.lightness() < 128 else "#006477")
+        painter.fillRect(self.rect(), base)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        height = painter.fontMetrics().height()
         points = [self.series.point_at(ply) for ply in range(self.series.last_ply + 1)]
         if self.series.win_rate:
             limit = 1000
@@ -119,6 +174,7 @@ class RecordAnalysisGraph(QWidget):
             step = 10 ** max(2, len(str(maximum)) - 2)
             limit = self.fixed_limit or max(step, ((maximum + step - 1) // step) * step)
             ticks = tuple(f"{value:,}" if abs(value) < 100_000 else f"{value:.1e}" for value in (limit, 0, -limit))
+        self._limit = limit
         boundary = self.series.placement_boundary
         if boundary is not None:
             split = self._x(axis, boundary)
@@ -141,11 +197,6 @@ class RecordAnalysisGraph(QWidget):
             painter.setPen(ink)
             painter.drawText(QRectF(0, y - height / 2, axis.left() - 4, height), align, label.replace("-", "−"))
 
-        if self.selected is not None:
-            x = self._x(axis, self.selected)
-            painter.setPen(QPen(ink, 1, Qt.PenStyle.DotLine))
-            painter.drawLine(QPointF(x, axis.top()), QPointF(x, axis.bottom() + height))
-
         path = QPainterPath()
         previous = None
         markers = []
@@ -156,10 +207,7 @@ class RecordAnalysisGraph(QWidget):
                 previous = None
                 self._draw_non_numeric(painter, point, x, axis, height, line, ink)
                 continue
-            clipped = value if self.series.win_rate else max(-limit, min(limit, value))
-            y = (axis.bottom() - clipped / limit * axis.height() if self.series.win_rate
-                 else axis.center().y() - clipped / limit * axis.height() / 2)
-            location = QPointF(x, y)
+            location = self._location(axis, x, value, limit)
             if point.mark in (PlotMark.VALUE, PlotMark.EXPERIMENTAL):
                 if previous is not None and previous.source == point.source:
                     path.lineTo(location)
@@ -168,17 +216,13 @@ class RecordAnalysisGraph(QWidget):
                 previous = point
             else:
                 previous = None
-            markers.append((ply, location, point, value != clipped))
+            markers.append((location, point, abs(value) > limit and not self.series.win_rate))
 
         painter.setPen(QPen(line, 1.6))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
-        for ply, location, point, clipped in markers:
+        for location, point, clipped in markers:
             self._draw_numeric(painter, location, point, clipped, line, base)
-            if ply == self.selected:
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(ink, 1.6))
-                painter.drawEllipse(location, 7, 7)
 
         painter.setPen(ink)
         bottom = self.height() - height - 1

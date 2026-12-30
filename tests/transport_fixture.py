@@ -51,7 +51,7 @@ class ControlledEngine:
         self.drain()
 
     def receive(self, line):
-        self.transport._receive(line, self.clock(), self.clock())
+        self.transport._receive(line, self.clock())
         self.drain()
 
     def tick(self):

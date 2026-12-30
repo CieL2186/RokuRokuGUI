@@ -12,7 +12,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit
 
-from qt_test_support import run_events_for
+from qt_test_support import destroy_main_window, run_events_for
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult
 from source.core.move import Move
@@ -47,6 +47,7 @@ class KifuIoGuiTest(unittest.TestCase):
         self.settings.setValue("kifu/openDirectory", str(self.root))
         self.settings.setValue("kifu/saveDirectory", str(self.root))
         self.window = MainWindow(kifu_settings=self.settings)
+        self.addCleanup(destroy_main_window, self.window)
         self.addCleanup(self.close)
         self.window.show()
         self.app.processEvents()

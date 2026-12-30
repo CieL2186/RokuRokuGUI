@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+import weakref
 
 from PySide6.QtWidgets import QApplication
 
@@ -46,6 +47,21 @@ class AnalysisStudyTest(unittest.TestCase):
 
     def wait_for_candidate(self, study):
         self.wait(lambda: (result := study.result()) is not None and result.update.snapshot.candidates)
+
+    def test_closed_study_is_not_kept_alive_by_the_session_callback(self):
+        replay = history_replay()
+        study = AnalysisStudy(self.controller, replay)
+        self.assertTrue(study.open(self.engine, INFINITE))
+        self.wait_for_candidate(study)
+        session = study.session
+        study.close()
+        self.wait(lambda: not self.controller.busy)
+        reference = weakref.ref(study)
+        del study
+        self.assertIsNone(reference())
+        self.assertTrue(session.select_record_ply(1))
+        self.assertFalse(self.controller.is_open)
+        self.assertEqual(replay.ply, 0)
 
     def test_latest_position_and_explicit_stop_leave_the_original_replay_intact(self):
         replay = history_replay()

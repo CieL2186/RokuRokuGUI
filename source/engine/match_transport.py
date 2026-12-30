@@ -82,11 +82,13 @@ class MatchTransport(EngineTransport):
                 self._first_info = True
         elif direction == "<":
             log_direction = LogDirection.RECEIVE
-            response = USIParser.parse(line)
-            if response.kind in (ResponseKind.INFO, ResponseKind.BEST_MOVE):
+            # The reader will parse the message for the search. For the log we
+            # only need the command, and most traffic is ordinary info lines.
+            response_kind = ResponseKind.INFO if line.startswith("info ") else USIParser.parse(line).kind
+            if response_kind in (ResponseKind.INFO, ResponseKind.BEST_MOVE):
                 context = self.search_context
-                kind = LogKind.INFO if response.kind is ResponseKind.INFO else LogKind.BESTMOVE
-            elif response.kind in (ResponseKind.ID, ResponseKind.USI_OK, ResponseKind.READY_OK):
+                kind = LogKind.INFO if response_kind is ResponseKind.INFO else LogKind.BESTMOVE
+            elif response_kind in (ResponseKind.ID, ResponseKind.USI_OK, ResponseKind.READY_OK):
                 kind = LogKind.PROTOCOL
         else:
             log_direction = LogDirection.STDERR

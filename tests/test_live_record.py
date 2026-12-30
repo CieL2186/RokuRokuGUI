@@ -149,7 +149,7 @@ class LiveRecordTest(unittest.TestCase):
         self.render(ended)
 
     def test_clock_and_selection_snapshot_do_not_mutate_live_match(self):
-        with patch("source.controller.match_clock.time.monotonic", return_value=100):
+        with patch("source.controller.match_clock.time.perf_counter", return_value=100):
             self.checkpoint(text=artificial_document({"2c": "P"}), time_mode="increment",
                             main_time_min=1, white_main_time_min=2, increment_ms=5000, white_increment_ms=3000,
                             lose_on_time=False, black_name="", white_name="後手例")
@@ -157,7 +157,7 @@ class LiveRecordTest(unittest.TestCase):
         player.handle_square_clicked("2c")
         player.handle_square_clicked("2b")
         self.assertIsNotNone(player._pending_promotion_moves)
-        with patch("source.controller.match_clock.time.monotonic", return_value=100.25):
+        with patch("source.controller.match_clock.time.perf_counter", return_value=100.25):
             before = (self.match.state, self.match.result, self.match.match_clock.turn_started_at,
                       self.match.position.repetition_key(), tuple(self.match.position.move_history))
             snapshot = self.capture()

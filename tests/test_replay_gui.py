@@ -14,7 +14,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
-from qt_test_support import run_events_for
+from qt_test_support import destroy_main_window, run_events_for
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult, SearchRequest
 from source.core.move import Move
@@ -39,6 +39,7 @@ class ReplayGuiTest(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
+        self.addCleanup(destroy_main_window, self.window)
         self.window.show()
         self.controller = self.window.controller
         self.match = self.controller.match_controller

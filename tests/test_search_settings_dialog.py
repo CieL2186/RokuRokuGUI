@@ -3,6 +3,7 @@ import unittest
 
 from PySide6.QtWidgets import QApplication, QDialog
 
+from qt_test_support import destroy_widgets
 from source.engine.search_limits import SEARCH_MODE_LABELS, SearchMode, SearchSettings
 from source.gui.match_setting_dialog import MatchSettingDialog
 
@@ -15,6 +16,7 @@ class SearchSettingsDialogTest(unittest.TestCase):
 
     def setUp(self):
         self.dialog = MatchSettingDialog()
+        self.addCleanup(destroy_widgets, self.dialog)
         self.addCleanup(self.dialog.close)
 
     def row(self, side):

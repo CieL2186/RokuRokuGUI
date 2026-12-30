@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import destroy_main_window
 from source.controller.game_controller import AIPlayer, GameController
 from source.controller.match_clock import MatchClock
 from source.controller.match_controller import EndReason, GameState, MatchController, SearchRequest, SearchStop
@@ -34,7 +35,7 @@ class WorkerPauseTest(unittest.TestCase):
         self.worker.pause_completed.connect(self.acks)
         self.worker.move_ready.connect(self.moves)
         self.worker.error.connect(self.errors)
-        clock = patch("source.engine.usi_transport.monotonic_ns", self.now)
+        clock = patch("source.engine.usi_transport.perf_counter_ns", self.now)
         clock.start()
         self.addCleanup(clock.stop)
 
@@ -313,6 +314,7 @@ class EnginePauseIntegrationTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             settings = QSettings(str(Path(folder) / "settings.ini"), QSettings.Format.IniFormat)
             window = MainWindow(kifu_settings=settings)
+            self.addCleanup(destroy_main_window, window)
             controller = window.controller
             logs = []
             controller._debug_log_callback = logs.append

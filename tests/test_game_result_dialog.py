@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
-from qt_test_support import run_events_for, wait_for_qt
+from qt_test_support import destroy_main_window, destroy_widgets, run_events_for, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.game_result import GameResult, InterruptionOrigin
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult
@@ -45,6 +45,7 @@ class GameResultDialogTest(unittest.TestCase):
 
     def setUp(self):
         self.dialog = GameResultDialog()
+        self.addCleanup(destroy_widgets, self.dialog)
         self.addCleanup(self.dialog.close)
 
     def test_all_end_reasons_distinguish_winner_draw_and_no_outcome(self):
@@ -150,6 +151,7 @@ class GameResultGuiTest(unittest.TestCase):
         self.root = Path(temp.name)
         prefs = QSettings(str(self.root / "prefs.ini"), QSettings.Format.IniFormat)
         self.window = MainWindow(kifu_settings=prefs)
+        self.addCleanup(destroy_main_window, self.window)
         self.window.show()
         self.game = self.window.controller
         self.match = self.game.match_controller

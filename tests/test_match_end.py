@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from qt_test_support import destroy_main_window
 from source.controller.match_clock import MatchClock
 from source.controller.match_controller import EndReason, MatchController, MatchOutcome
 from source.core.position import Position
@@ -138,6 +139,7 @@ class HumanResignGuiTest(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
+        self.addCleanup(destroy_main_window, self.window)
         self.addCleanup(self.window.close)
         self.window.controller.new_game_from_settings({"time_mode": "none"})
         self.match = self.window.controller.match_controller

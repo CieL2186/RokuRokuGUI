@@ -17,14 +17,14 @@ SEARCH = EngineSearch(
 
 class SearchDeadlineTest(unittest.TestCase):
     def setUp(self):
-        self.monotonic_ns = Mock(return_value=0)
-        clock = patch("source.engine.usi_transport.monotonic_ns", self.monotonic_ns)
+        self.perf_counter_ns = Mock(return_value=0)
+        clock = patch("source.engine.usi_transport.perf_counter_ns", self.perf_counter_ns)
         clock.start()
         self.addCleanup(clock.stop)
 
     def new_worker(self):
-        self.monotonic_ns.return_value = 0
-        engine = ControlledEngine(self.monotonic_ns, timeouts=EngineTimeouts(search_ms=30_000))
+        self.perf_counter_ns.return_value = 0
+        engine = ControlledEngine(self.perf_counter_ns, timeouts=EngineTimeouts(search_ms=30_000))
         worker = engine.worker
         self.errors = []
         self.moves = []
@@ -46,7 +46,7 @@ class SearchDeadlineTest(unittest.TestCase):
                 resigned = Mock()
                 worker.worker.resigned.connect(resigned)
                 worker.search(SEARCH)
-                self.monotonic_ns.return_value = 47_000 * NS_PER_MS + offset
+                self.perf_counter_ns.return_value = 47_000 * NS_PER_MS + offset
                 worker.receive("bestmove resign")
                 if offset < 0:
                     resigned.assert_called_once_with(SEARCH.request)
@@ -61,17 +61,17 @@ class SearchDeadlineTest(unittest.TestCase):
 
         def send(command):
             if command == SEARCH.go_command:
-                self.monotonic_ns.return_value = 500 * NS_PER_MS
+                self.perf_counter_ns.return_value = 500 * NS_PER_MS
             return True
 
         worker.write.side_effect = send
         worker.search(SEARCH)
         self.assertEqual(self.commands(worker), [SEARCH.position_command, SEARCH.go_command])
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (47_000) * NS_PER_MS)
-        self.monotonic_ns.return_value = 30_500 * NS_PER_MS
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (47_000) * NS_PER_MS)
+        self.perf_counter_ns.return_value = 30_500 * NS_PER_MS
         worker.tick()
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (17_000) * NS_PER_MS)
-        self.monotonic_ns.return_value = 47_500 * NS_PER_MS - 1
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (17_000) * NS_PER_MS)
+        self.perf_counter_ns.return_value = 47_500 * NS_PER_MS - 1
         worker.receive("bestmove K*6f")
         self.assertEqual(self.moves, [(SEARCH.request, "K*6f")])
         self.assertEqual(self.errors, [])
@@ -82,12 +82,12 @@ class SearchDeadlineTest(unittest.TestCase):
             with self.subTest(delta_ns=delta_ns):
                 worker = self.new_worker()
                 worker.search(SEARCH)
-                self.monotonic_ns.return_value = 47_000 * NS_PER_MS + delta_ns
+                self.perf_counter_ns.return_value = 47_000 * NS_PER_MS + delta_ns
                 worker.receive("bestmove K*6f")
                 self.assertEqual(self.moves, [])
                 self.assertEqual(self.errors, [(SEARCH.request, "USI 応答期限切れ: SEARCHING")])
                 self.assertEqual(worker.transport.state, State.AWAITING_SHUTDOWN)
-                self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (worker.worker.timeouts.stop_ms) * NS_PER_MS)
+                self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (worker.worker.timeouts.stop_ms) * NS_PER_MS)
 
                 other = replace(SEARCH, request=SearchRequest(1, 2, "black"))
                 worker.search(other)
@@ -102,16 +102,16 @@ class SearchDeadlineTest(unittest.TestCase):
             with self.subTest(shutdown_first=shutdown_first):
                 worker = self.new_worker()
                 worker.search(SEARCH)
-                self.monotonic_ns.return_value = 47_000 * NS_PER_MS
+                self.perf_counter_ns.return_value = 47_000 * NS_PER_MS
                 worker.tick()
                 self.assertEqual(worker.transport.state, State.STOPPING)
-                self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (worker.worker.timeouts.stop_ms) * NS_PER_MS)
+                self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (worker.worker.timeouts.stop_ms) * NS_PER_MS)
                 if shutdown_first:
                     worker.shutdown("lose")
                 worker.receive("bestmove K*6f")
                 if not shutdown_first:
                     self.assertEqual(worker.transport.state, State.AWAITING_SHUTDOWN)
-                    self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (worker.worker.timeouts.stop_ms) * NS_PER_MS)
+                    self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (worker.worker.timeouts.stop_ms) * NS_PER_MS)
                     worker.shutdown("lose")
                 self.assertEqual(worker.transport.state, State.QUITTING)
                 self.assertEqual(self.moves, [])
@@ -124,17 +124,17 @@ class SearchDeadlineTest(unittest.TestCase):
             with self.subTest(bestmove_received=bestmove_received):
                 worker = self.new_worker()
                 worker.search(SEARCH)
-                self.monotonic_ns.return_value = 47_000 * NS_PER_MS
+                self.perf_counter_ns.return_value = 47_000 * NS_PER_MS
                 worker.tick()
                 if bestmove_received:
                     worker.receive("bestmove K*6f")
-                self.monotonic_ns.return_value += worker.worker.timeouts.stop_ms * NS_PER_MS
+                self.perf_counter_ns.return_value += worker.worker.timeouts.stop_ms * NS_PER_MS
                 worker.tick()
                 self.assertEqual(worker.transport.state, State.QUITTING)
                 self.assertEqual(self.commands(worker), [SEARCH.position_command, SEARCH.go_command, "stop", "quit"])
                 self.assertTrue(any("gameover 未送信" in log for log in self.logs))
                 self.assertEqual(len(self.errors), 1)
-                self.monotonic_ns.return_value += worker.worker.timeouts.quit_ms * NS_PER_MS
+                self.perf_counter_ns.return_value += worker.worker.timeouts.quit_ms * NS_PER_MS
                 worker.tick()
                 worker.tick()
                 worker.kill.assert_called_once()
@@ -142,7 +142,7 @@ class SearchDeadlineTest(unittest.TestCase):
     def test_process_error_while_draining_logs_why_gameover_was_skipped(self):
         worker = self.new_worker()
         worker.search(SEARCH)
-        self.monotonic_ns.return_value = 47_000 * NS_PER_MS
+        self.perf_counter_ns.return_value = 47_000 * NS_PER_MS
         worker.tick()
         worker.transport._io_failure(BrokenPipeError("Crashed"))
         worker.drain()
@@ -154,7 +154,7 @@ class SearchDeadlineTest(unittest.TestCase):
         worker = self.new_worker()
         worker.search(SEARCH)
         started_ns = SEARCH.response_timeout_ms * NS_PER_MS
-        self.monotonic_ns.return_value = started_ns
+        self.perf_counter_ns.return_value = started_ns
         if already_received:
             worker.receive("bestmove K*6f")
         else:
@@ -162,10 +162,10 @@ class SearchDeadlineTest(unittest.TestCase):
             if event == "bestmove":
                 worker.shutdown("lose")
             elif event == "GUI shutdown":
-                self.monotonic_ns.return_value += 100 * NS_PER_MS
+                self.perf_counter_ns.return_value += 100 * NS_PER_MS
                 worker.receive("bestmove K*6f")
 
-        self.monotonic_ns.return_value = started_ns + worker.worker.timeouts.stop_ms * NS_PER_MS + delta_ns
+        self.perf_counter_ns.return_value = started_ns + worker.worker.timeouts.stop_ms * NS_PER_MS + delta_ns
         if timer_first:
             worker.tick()
         if event == "bestmove":
@@ -225,28 +225,28 @@ class SearchDeadlineTest(unittest.TestCase):
 
         def send(command):
             if command == "stop":
-                self.monotonic_ns.return_value = stop_accepted_ns
+                self.perf_counter_ns.return_value = stop_accepted_ns
             return True
 
         worker.write.side_effect = send
         worker.search(SEARCH)
-        self.monotonic_ns.return_value = 47_000 * NS_PER_MS
+        self.perf_counter_ns.return_value = 47_000 * NS_PER_MS
         worker.tick()
         self.assertEqual(worker.transport._deadline, stop_accepted_ns + 1000 * NS_PER_MS)
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (1000) * NS_PER_MS)
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (1000) * NS_PER_MS)
 
-        self.monotonic_ns.return_value = stop_accepted_ns + 500 * NS_PER_MS
+        self.perf_counter_ns.return_value = stop_accepted_ns + 500 * NS_PER_MS
         worker.tick()
         self.assertEqual(worker.transport.state, State.STOPPING)
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (500) * NS_PER_MS)
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (500) * NS_PER_MS)
         worker.receive("bestmove K*6f")
         self.assertEqual(worker.transport.state, State.AWAITING_SHUTDOWN)
         self.assertEqual(worker.transport._deadline, stop_accepted_ns + 1000 * NS_PER_MS)
 
-        self.monotonic_ns.return_value = worker.transport._deadline - 1
+        self.perf_counter_ns.return_value = worker.transport._deadline - 1
         worker.tick()
         self.assertEqual(worker.transport.state, State.AWAITING_SHUTDOWN)
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, 1)
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, 1)
         worker.shutdown("lose")
         self.assertEqual(self.commands(worker)[2:], ["stop", "gameover lose", "quit"])
 
@@ -254,35 +254,35 @@ class SearchDeadlineTest(unittest.TestCase):
         worker = self.new_worker()
         worker.search(SEARCH)
         detected_ns = 47_125 * NS_PER_MS
-        self.monotonic_ns.return_value = detected_ns
+        self.perf_counter_ns.return_value = detected_ns
 
         def after_error(*_):
-            self.monotonic_ns.return_value += 250 * NS_PER_MS
+            self.perf_counter_ns.return_value += 250 * NS_PER_MS
 
         worker.worker.error.connect(after_error)
         worker.receive("bestmove K*6f")
         self.assertEqual(worker.transport.state, State.AWAITING_SHUTDOWN)
         self.assertEqual(worker.transport._deadline, detected_ns + 1000 * NS_PER_MS)
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (750) * NS_PER_MS)
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (750) * NS_PER_MS)
         self.assertNotIn("stop", self.commands(worker))
 
     def test_old_timer_callback_does_not_shorten_the_quit_deadline(self):
         worker = self.new_worker()
         worker.search(SEARCH)
-        self.monotonic_ns.return_value = 47_000 * NS_PER_MS
+        self.perf_counter_ns.return_value = 47_000 * NS_PER_MS
         worker.tick()
-        self.monotonic_ns.return_value += worker.worker.timeouts.stop_ms * NS_PER_MS
+        self.perf_counter_ns.return_value += worker.worker.timeouts.stop_ms * NS_PER_MS
         worker.tick()
         self.assertEqual(worker.transport.state, State.QUITTING)
-        quit_deadline_ns = self.monotonic_ns.return_value + 1000 * NS_PER_MS
+        quit_deadline_ns = self.perf_counter_ns.return_value + 1000 * NS_PER_MS
         self.assertEqual(worker.transport._deadline, quit_deadline_ns)
 
         worker.tick()
-        self.monotonic_ns.return_value = quit_deadline_ns - 1
+        self.perf_counter_ns.return_value = quit_deadline_ns - 1
         worker.tick()
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, 1)
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, 1)
         worker.kill.assert_not_called()
-        self.monotonic_ns.return_value = quit_deadline_ns
+        self.perf_counter_ns.return_value = quit_deadline_ns
         worker.tick()
         worker.tick()
         worker.kill.assert_called_once()
@@ -328,11 +328,11 @@ class SearchDeadlineTest(unittest.TestCase):
         max_qt_ms = 2_147_483_647
         worker.search(replace(SEARCH, response_timeout_ms=max_qt_ms + 1500))
         self.assertEqual(worker.transport._deadline, (max_qt_ms + 1500) * NS_PER_MS)
-        self.monotonic_ns.return_value = max_qt_ms * NS_PER_MS
+        self.perf_counter_ns.return_value = max_qt_ms * NS_PER_MS
         worker.tick()
-        self.assertEqual(worker.transport._deadline - self.monotonic_ns.return_value, (1500) * NS_PER_MS)
+        self.assertEqual(worker.transport._deadline - self.perf_counter_ns.return_value, (1500) * NS_PER_MS)
         self.assertEqual(self.errors, [])
-        self.monotonic_ns.return_value += 1500 * NS_PER_MS
+        self.perf_counter_ns.return_value += 1500 * NS_PER_MS
         worker.tick()
         self.assertEqual(worker.transport.state, State.STOPPING)
         self.assertEqual(len(self.errors), 1)

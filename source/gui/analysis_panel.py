@@ -145,6 +145,7 @@ class AnalysisPanel(QWidget):
         requested: int, *, previewing: bool, ending: bool, automatic: bool, blocked: str | None,
         error: str | None,
     ) -> None:
+        previous = self._snapshot
         self._previewing, self._ending = previewing, ending
         if ending or (snapshot is None and not previewing):
             self.clear()
@@ -164,7 +165,7 @@ class AnalysisPanel(QWidget):
         self.stop_button.setEnabled(not ending and not previewing and automatic)
         self.close_button.setEnabled(not ending)
         self.settings_button.setEnabled(not ending and state is not AnalysisState.CLOSING)
-        if shown is not None:
+        if shown is not None and (shown is not previous or not self._batch_ready):
             self._render_snapshot(shown)
         details = _statistics(shown.progress) if shown is not None else ""
         if capability is not None:
@@ -192,6 +193,7 @@ class AnalysisPanel(QWidget):
         self._converted = self._pv.update(requests)
         self._batch_ready = len(self._converted) == len(requests)
         cells = []
+        pv_tips = []
         wdl_tips = []
         for rank, sample, wdl in rows:
             converted = self._converted.get(rank)
@@ -202,6 +204,8 @@ class AnalysisPanel(QWidget):
             else:
                 lead = sample.info.pv[0] if sample.info.pv else "未取得"
             pv = "　｜　".join(lines) if lines else ("変換中…" if sample.info.pv else "未取得")
+            pv_tips.append("\n".join(line if len(line) <= 110 else line[:110] + "…（全文は探索詳細）"
+                                      for line in lines) or pv)
             win_rate = "—" if wdl is None else ("◆ " if wdl.is_decisive else "") + probability_text(wdl.win)
             cells.append((str(rank), lead, score_text(sample.black_score, short=True),
                           _number(sample.info.progress.depth), pv, win_rate))
@@ -209,7 +213,7 @@ class AnalysisPanel(QWidget):
             if wdl is not None:
                 tooltip += f"\n{wdl_source_text(wdl, snapshot.context.engine)}\n{search_root_text(snapshot.context)}"
             wdl_tips.append(tooltip.replace("<", "‹").replace(">", "›"))
-        rendered = tuple(cells), tuple(wdl_tips)
+        rendered = tuple(cells), tuple(pv_tips), tuple(wdl_tips)
         if rendered == self._rendered:
             return
         self._rendered = rendered
@@ -222,13 +226,11 @@ class AnalysisPanel(QWidget):
                     if item is None:
                         item = QTableWidgetItem()
                         self.table.setItem(row, column, item)
-                    item.setText(value)
-                    if column == 4:
-                        lines = _pv_lines(self._converted.get(rows[row][0]))
-                        tooltip = "\n".join(line if len(line) <= 110 else line[:110] + "…（全文は探索詳細）"
-                                            for line in lines)
-                        item.setToolTip(tooltip or value)
-                    elif column == 5:
+                    if item.text() != value:
+                        item.setText(value)
+                    if column == 4 and item.toolTip() != pv_tips[row]:
+                        item.setToolTip(pv_tips[row])
+                    elif column == 5 and item.toolTip() != wdl_tips[row]:
                         item.setToolTip(wdl_tips[row])
             if cells and (old_row < 0 or old_row >= len(cells)):
                 self.table.selectRow(0)

@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import destroy_main_window, destroy_widgets
 from source.controller.game_controller import GameController
 from source.controller.match_clock import MatchClock
 from source.controller.match_controller import GameState
@@ -26,7 +27,7 @@ class MatchClockTest(unittest.TestCase):
 
     def setUp(self):
         self.monotonic = Mock(return_value=0.0)
-        clock_time = patch("source.controller.match_clock.time", SimpleNamespace(monotonic=self.monotonic))
+        clock_time = patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=self.monotonic))
         clock_time.start()
         self.addCleanup(clock_time.stop)
 
@@ -35,6 +36,34 @@ class MatchClockTest(unittest.TestCase):
         controller = GameController(Mock(spec=[]))
         controller.new_game_from_settings({"time_mode": time_mode, **settings})
         return controller, controller.match_clock
+
+    def test_default_clock_repeats_short_turns_without_carry(self):
+        for step_ns in (900_000, 4_000_000, 4_900_000):
+            with self.subTest(step_ns=step_ns):
+                clock = MatchClock({"time_mode": "main_time", "main_time_min": 1})
+                for turn in range(100):
+                    self.monotonic.return_value = (10_000_000_000 + turn * step_ns) / 1e9
+                    clock.start_turn("black")
+                    self.monotonic.return_value = (10_000_000_000 + (turn + 1) * step_ns) / 1e9
+                    self.assertEqual(clock.finish_turn("black").elapsed_ms, step_ns // 1_000_000)
+                self.assertEqual(clock.remaining_ms["black"], 60_000 - 100 * (step_ns // 1_000_000))
+
+    def test_paced_and_plain_turns_use_the_same_receipt_and_charge_validation(self):
+        for paced in (False, True):
+            with self.subTest(paced=paced):
+                clock = MatchClock({"time_mode": "increment", "increment_ms": 125, "lose_on_time": True})
+                self.monotonic.return_value = 10.0
+                clock.start_turn("black", now=self.monotonic if paced else None)
+                self.monotonic.return_value = 11.0
+                self.assertIsNone(clock.received_elapsed_ms(9_999_999_999, delivered=True))
+                self.assertIsNone(clock.received_elapsed_ms(11_000_000_001, delivered=True))
+                self.assertEqual(clock.received_elapsed_ms(10_124_900_000), 124)
+                self.assertEqual(clock.received_elapsed_ms(10_124_900_000, delivered=True), 124)
+                self.monotonic.return_value = 11.0001
+                result = clock.finish_turn("black")
+                self.assertEqual(result.elapsed_ms, 125)
+                self.assertFalse(result.timed_out)
+                self.assertEqual(clock.remaining_ms["black"], 0)
 
     def test_initial_balance_depends_only_on_the_selected_mode(self):
         for mode, balances in (
@@ -119,6 +148,7 @@ class MatchClockTest(unittest.TestCase):
 
     def test_all_timeout_paths_leave_the_same_display_and_board(self):
         window = MainWindow()
+        self.addCleanup(destroy_main_window, window)
         self.addCleanup(window.close)
         window.clock_timer.stop()
         for mode, budget, other_display in (
@@ -266,6 +296,7 @@ class MatchClockTest(unittest.TestCase):
 
     def test_settings_keep_initial_time_and_increment_independent(self):
         dialog = MatchSettingDialog()
+        self.addCleanup(destroy_widgets, dialog)
         self.addCleanup(dialog.close)
         self.assertEqual(MatchClock(dialog.get_settings()).remaining_ms, {"black": 600_000, "white": 600_000})
         time = dialog.time_settings

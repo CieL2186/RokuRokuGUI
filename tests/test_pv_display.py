@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from source.engine.search_info import SearchContext, SearchEngine, SearchPosition
 from source.engine.usi_parser import USIIdentity, move_from_usi
@@ -25,6 +25,33 @@ class PVDisplayTest(unittest.TestCase):
             self.assertTrue(position.do_move(move_from_usi(token)))
         return position
 
+    def test_cancel_releases_completed_job_and_keeps_running_job_accounted_for(self):
+        entered, release = Event(), Event()
+
+        def formatter(*args, **kwargs):
+            entered.set()
+            release.wait(3)
+            return format_principal_variation(*args, **kwargs)
+
+        conversion = PVConversion("test-pv", formatter)
+        self.addCleanup(conversion.shutdown)
+        self.addCleanup(release.set)
+        request = PVRequest(self.context(self.placement_root(), phase_ply=11), ("B*6f",), False)
+        conversion.update({1: request})
+        self.assertTrue(entered.wait(2))
+        job = conversion._active
+        conversion.cancel()
+        self.assertTrue(conversion.busy)
+        self.assertFalse(job.requests)
+        release.set()
+        self.assertEqual(job.future.result(3), {})
+        self.assertFalse(conversion.busy)
+        conversion.update({1: request})
+        self.assertIn(1, conversion._active.future.result(3))
+        conversion.cancel()
+        self.assertIsNone(conversion._active)
+        self.assertFalse(conversion._converted)
+
     def test_identical_pvs_share_notation_only_within_one_conversion(self):
         formatter = Mock(wraps=format_principal_variation)
         conversion = PVConversion("test-pv", formatter)
@@ -42,6 +69,23 @@ class PVDisplayTest(unittest.TestCase):
         self.assertEqual(results[4], results[1])
         conversion._convert({1: request}, Event())
         self.assertEqual(formatter.call_count, 4)
+
+    def test_repeated_positions_reuse_labels_but_keep_every_move_and_check_illegal_suffix(self):
+        position = position_for({"6f": "K", "1a": "k", "4e": "G", "3b": "g"})
+        context = self.context(position, phase_ply=2)
+        cycle = ("4e4d", "3b3c", "4d4e", "3c3b")
+        tokens = cycle * 64
+        from source.kifu import pv as notation
+        with patch.object(notation, "format_move", wraps=notation.format_move) as formatter:
+            result = format_principal_variation(context, tokens, truncated=True)
+        self.assertEqual(len(result.moves), 256)
+        self.assertEqual(result.moves[:4], result.moves[-4:])
+        self.assertLessEqual(formatter.call_count, 5)
+        self.assertIn("保持上限", result.diagnostic)
+        invalid = format_principal_variation(context, tokens + ("4e1a",))
+        self.assertEqual(invalid.moves, result.moves)
+        self.assertIn("257手目", invalid.diagnostic)
+        self.assertEqual(context, self.context(position, phase_ply=2))
 
     def test_captured_real_pv_crosses_from_placement_into_battle(self):
         position = self.placement_root()

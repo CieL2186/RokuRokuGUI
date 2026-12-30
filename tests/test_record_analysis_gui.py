@@ -154,6 +154,66 @@ class RecordAnalysisGuiTest(unittest.TestCase):
             button.click()
         self.wait(lambda: not self.window._record_io.busy and self.window._record_load is None)
 
+    def test_graph_reuses_static_drawing_and_invalidates_on_revision_and_resize(self):
+        self.v2()
+        self.start(bounds=(10, 14))
+        self.wait_complete()
+        graph = self.panel.graph
+        with patch.object(graph, "_render", wraps=graph._render) as render:
+            graph._pixmap = None
+            first = graph.grab().toImage()
+            self.window.seek_replay(12)
+            second = graph.grab().toImage()
+            self.assertNotEqual(first, second)
+            self.assertEqual(render.call_count, 1)
+            graph.fixed_limit = 1000
+            graph.grab()
+            self.assertEqual(render.call_count, 2)
+            self.panel.graph_mode.setCurrentIndex(1)
+            graph.grab()
+            self.assertEqual(render.call_count, 3)
+            self.window.resize(self.window.width() + 60, self.window.height())
+            self.app.processEvents()
+            graph.grab()
+            self.assertGreaterEqual(render.call_count, 4)
+        self.assert_visible_ply(12)
+        self.assertTrue(graph.series.win_rate)
+
+    def test_load_cancel_and_stale_completion_keep_current_analysis(self):
+        self.v2()
+        self.start(bounds=(10, 11))
+        self.wait_complete()
+        original = self.batch.analysis
+        path = self.root / "result.analysis.json"
+        self.file_operation(path, save=True)
+        entered, release = Event(), Event()
+        from source.gui import record_analysis_io
+        load = record_analysis_io.load_record_analysis
+
+        def delayed(*args, **kwargs):
+            archive = load(*args, **kwargs)
+            entered.set()
+            release.wait(5)
+            return archive
+
+        with patch.object(record_analysis_io, "load_record_analysis", delayed), \
+                patch.object(self.window, "_choose_record_file", return_value=path):
+            self.panel.load_button.click()
+            try:
+                self.wait(entered.is_set)
+                self.panel.cancel_io_button.click()
+            finally:
+                release.set()
+            self.wait(lambda: not self.window._record_io.busy)
+        self.assertIs(self.batch.analysis, original)
+        self.assertIsNone(self.window._record_load)
+        other = RecordAnalysis(history_replay(games_plies=32).prepared)
+        stale = RecordAnalysisArchive(other, self.batch.archive_engine)
+        self.window._record_file_finished("load", path, stale, None)
+        self.assertIs(self.batch.analysis, original)
+        self.assertIsNone(self.window._record_load)
+        self.assertEqual(self.panel.progress.value(), 2)
+
     def test_graph_table_kifu_keys_and_expanded_view_share_the_same_position(self):
         self.v2()
         self.assertIsNone(self.window._record_analysis_panel)

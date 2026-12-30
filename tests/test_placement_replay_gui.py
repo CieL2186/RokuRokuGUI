@@ -9,7 +9,7 @@ from PySide6.QtGui import QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
-from qt_test_support import destroy_widgets, run_events_for, wait_for_qt
+from qt_test_support import destroy_main_window, run_events_for, wait_for_qt
 from source.controller.match_controller import EndReason
 from source.gui.kifu_dialogs import SaveChoice
 from source.gui.kifu_save_manager import AutoSaveState
@@ -48,7 +48,7 @@ class PlacementReplayGuiTest(unittest.TestCase):
             self.window.close()
             self.wait(lambda: not self.window.isVisible() and not self.actions.saves.busy
                       and not self.window._replay_preparation.busy and not self.game._engines)
-        destroy_widgets(self.window)
+        destroy_main_window(self.window)
 
     def wait(self, condition):
         self.assertTrue(wait_for_qt(condition, seconds=8), "Qtの処理待ちが時間切れ")

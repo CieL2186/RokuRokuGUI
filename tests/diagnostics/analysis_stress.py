@@ -188,7 +188,7 @@ def cycles(window, paths, material, root, trace, emit, count, use_material):
                 autosave_files=len(original_auto), timings={key: distribution(hist) for key, hist in elapsed.items()})
 
 
-def flood(window, path, trace, emit):
+def flood(window, path, trace, emit, variant="original"):
     peaks, elapsed = Counter(), {}
     dropped = Counter()
     offer, publish, wire = CompleteInfoBuffer.offer, SearchMailbox.publish, AnalysisTransport._wire
@@ -214,17 +214,17 @@ def flood(window, path, trace, emit):
     with (patch.object(CompleteInfoBuffer, "offer", observe_offer),
           patch.object(SearchMailbox, "publish", observe_publish),
           patch.object(AnalysisTransport, "_wire", observe_wire)):
-        flood_waves(window, path, trace, emit, peaks, elapsed)
+        flood_waves(window, path, trace, emit, peaks, elapsed, variant)
     assert peaks == {"gui_rows": 8, "converting_ranks": 8, "coalesced_rows": 8, "model_samples": 24}
     assert dropped == {"stdout": 10}
     return {"waves": elapsed, "peaks": peaks, "discarded_stdout_lines": dropped["stdout"]}
 
 
-def flood_waves(window, path, trace, emit, peaks, elapsed):
+def flood_waves(window, path, trace, emit, peaks, elapsed, variant):
     ctrl, panel = window.analysis_controller, window.analysis_panel
     for mode in ("complete", "mixed"):
         open_record(window, path, 16)
-        engine = AnalysisEngine(sys._base_executable, ("-u", str(HERE / "analysis_flood_engine.py"), mode))
+        engine = AnalysisEngine(sys._base_executable, ("-u", str(HERE / "analysis_flood_engine.py"), mode, variant))
         enter(window, engine, DEPTH)
         histogram, last_tick = Counter(), perf_counter()
 
@@ -251,6 +251,9 @@ def flood_waves(window, path, trace, emit, peaks, elapsed):
                 assert first.latest_score.info.score.token == "400" and first.latest_pair.info.score.token == "1"
                 assert first.display_sample is first.latest_pair
                 assert sorted(panel._converted) == list(range(1, 9))
+                if variant != "original":
+                    assert len({c.analysis_sample.info.pv for c in candidates}) == (8 if variant == "distinct" else 1)
+                    assert all(len(row.moves) == 256 for row in panel._converted.values())
                 assert "変換中" not in panel.table.item(0, 4).text()
                 assert panel.table.item(0, 4).toolTip()
                 if index < 4:
@@ -332,7 +335,7 @@ def run(args):
             window.show()
             try:
                 if args.case == "flood":
-                    result = flood(window, paths[0], trace, emit)
+                    result = flood(window, paths[0], trace, emit, getattr(args, "variant", "original"))
                 elif args.case == "failure":
                     result = failure_and_close(window, paths[0], args.nnue, trace)
                 else:

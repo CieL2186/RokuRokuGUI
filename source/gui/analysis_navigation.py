@@ -109,12 +109,21 @@ class AnalysisNavigation(QWidget):
             self.move_list.set_replay_moves(prepared.move_labels, placement_plies=prepared.placement_plies,
                                             has_battle=isinstance(prepared.record, GameRecord))
             self._total_plies = replay.total_plies
+        self._reset_lines()
+        self.set_navigation_enabled(True)
+
+    def clear_session(self) -> None:
+        self.move_list.clear_replay_moves()
+        self._total_plies = 0
+        self._reset_lines()
+        self.set_navigation_enabled(False)
+
+    def _reset_lines(self) -> None:
         self._base_rows = self.move_list.count()
         self._extra_rows.clear()
         self._variation_key = None
         self._preview = None
         self._variation_labels = self._preview_labels = ()
-        self.set_navigation_enabled(True)
 
     def set_navigation_enabled(self, enabled: bool) -> None:
         for shortcut in self._navigation_keys:

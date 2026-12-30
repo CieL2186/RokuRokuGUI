@@ -3,6 +3,7 @@ from unittest.mock import Mock
 
 from PySide6.QtWidgets import QApplication, QDialog
 
+from qt_test_support import destroy_main_window, destroy_widgets
 from source.controller.end_settings import Adjudication, EndSettings
 from source.controller.match_controller import EndReason, MatchOutcome
 from source.core.move import Move
@@ -57,6 +58,7 @@ class RematchGuiTest(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
+        self.addCleanup(destroy_main_window, self.window)
         self.addCleanup(self.window.close)
         self.controller = self.window.controller
         self.match = self.controller.match_controller
@@ -76,6 +78,7 @@ class RematchGuiTest(unittest.TestCase):
 
     def test_dialog_start_and_disabled_input_preservation(self):
         dialog = MatchSettingDialog()
+        self.addCleanup(destroy_widgets, dialog)
         self.addCleanup(dialog.close)
         self.assertIs(dialog.get_settings()["repetition_adjudication"], Adjudication.RESTART)
         dialog.mutual_entry_check.setChecked(True)

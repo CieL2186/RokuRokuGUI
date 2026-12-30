@@ -6,6 +6,7 @@ import unittest
 
 from PySide6.QtWidgets import QApplication
 
+from qt_test_support import destroy_widgets
 from source.debug_log import PAUSE_EVENT_LABELS, DebugLogLimits, LogContext, LogKind, LogSeat
 from source.debug_log_export import ExportFormat, ExportScope, ExportSelection
 from source.gui.debug_window import DebugWindow
@@ -20,6 +21,7 @@ class PauseLogViewTest(unittest.TestCase):
     def start(self, limits=DebugLogLimits()):
         self.window = DebugWindow(limits)
         self.window.show()
+        self.addCleanup(destroy_widgets, self.window)
         self.addCleanup(self.window.close)
         self.addCleanup(self.window.shutdown)
 

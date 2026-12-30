@@ -79,6 +79,9 @@ def _walk_pv(
         previous_to = seed.previous_move.to_square
 
     placements, moves = [], []
+    # A repeated battle position can reuse its label, but every move is still applied
+    # through do_move. The previous destination determines the notation for 同.
+    notation = {}
     diagnostic = None
     terminal = None
     for index, token in enumerate(tokens, 1):
@@ -99,9 +102,15 @@ def _walk_pv(
             diagnostic = PVDiagnostic(index, f"PV {index}手目のUSI着手が不正です（{token[:32]}）。")
             break
         try:
-            if format_labels:
-                label = (format_placement(PlacementMove(position.side_to_move, move.drop_piece, move.to_square))
-                         if placing else format_move(position, move, previous_to, show_nonpromotion=True))
+            if format_labels and placing:
+                label = format_placement(PlacementMove(position.side_to_move, move.drop_piece, move.to_square))
+            elif format_labels:
+                key = position.repetition_key(), previous_to, move
+                label = notation.get(key)
+                if label is None:
+                    label = format_move(position, move, previous_to, show_nonpromotion=True)
+                    if len(notation) < 64:
+                        notation[key] = label
             applied = position.do_move(move)
         except (Ki2NotationError, ValueError) as error:
             action = "表記" if format_labels else "再現"

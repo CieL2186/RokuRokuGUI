@@ -11,9 +11,10 @@ from pathlib import Path
 from queue import Queue
 import subprocess
 from threading import Condition, Event as Cancellation, Lock, Thread
-from time import monotonic_ns, perf_counter_ns
+from time import perf_counter_ns
 from typing import BinaryIO
 
+from source.engine.pipe_thread import PipeThread
 from source.engine.search_info import CompleteInfoBuffer, SearchContext, SearchInfoAccumulator, SearchUpdate
 from source.engine.usi_parser import BestMoveKind, ExperimentalWDLSource, MAX_SEARCH_INFO_BYTES, ResponseKind, USIParser
 
@@ -30,6 +31,7 @@ class State(Enum):
     STOPPING = auto()
     AWAITING_SHUTDOWN = auto()
     QUITTING = auto()
+    REAPING = auto()
     FINISHED = auto()
 
 
@@ -57,7 +59,6 @@ class Event:
     kind: Kind
     generation: int
     at_ns: int
-    clock_ns: int
     key: SearchKey | None = None
     text: str = ""
     declarations: tuple[str, ...] = ()
@@ -108,13 +109,14 @@ _MAX_LINE = 256 * 1024
 _MAX_STDERR = 64 * 1024
 _MAX_PENDING = 32
 _PUBLISH_NS = 25_000_000
+_PIPE_DRAIN_MS = 100
 
 
-def _lines(stream: BinaryIO, limit: int):
+def _lines(stream: BinaryIO, limit: int, abort: Cancellation | None = None):
     """Frame split CRLF and LF records without buffering a whole pipe."""
     pending = bytearray()
     oversized = False
-    while chunk := stream.read(16 * 1024):
+    while not (abort and abort.is_set()) and (chunk := stream.read(16 * 1024)):
         parts = chunk.split(b"\n")
         for index, part in enumerate(parts):
             if not oversized:
@@ -127,7 +129,7 @@ def _lines(stream: BinaryIO, limit: int):
                 yield None if oversized else bytes(pending).rstrip(b"\r")
                 pending.clear()
                 oversized = False
-    if pending or oversized:
+    if (pending or oversized) and not (abort and abort.is_set()):
         yield None if oversized else bytes(pending)
 
 
@@ -154,6 +156,7 @@ class UsiTransport:
         self._gameover: str | None = None
         self._failed = False
         self._kill = False
+        self._abort_io = Cancellation()
         self._pid: int | None = None
         self._owner: Thread | None = None
         self._info_count = 0
@@ -247,11 +250,14 @@ class UsiTransport:
         if gameover not in (None, "win", "lose", "draw"):
             raise ValueError("Invalid gameover result")
         with self._changed:
-            if self._closing or self._state is State.FINISHED:
+            if self._closing or self._state in (State.REAPING, State.FINISHED):
                 return
             if self._state in (State.STOPPING, State.AWAITING_SHUTDOWN):
                 self._check_deadline()
             self._closing = True
+            # A queued result is no longer eligible for delivery after cancellation.
+            self._events = deque(event for event in self._events
+                                 if event.kind not in (Kind.GO, Kind.INFO, Kind.BESTMOVE))
             self._gameover = gameover
             if self._state is State.CREATED:
                 self._finish(None)
@@ -278,12 +284,13 @@ class UsiTransport:
 
     def _transition(self, state: State, timeout_ms: int | None = None, *, at_ns: int | None = None):
         self._state = state
-        self._deadline = None if timeout_ms is None else (at_ns or monotonic_ns()) + timeout_ms * 1_000_000
+        start = perf_counter_ns() if at_ns is None else at_ns
+        self._deadline = None if timeout_ms is None else start + timeout_ms * 1_000_000
         self._changed.notify_all()
 
-    def _emit(self, kind: Kind, at_ns: int | None = None, *, clock_ns: int | None = None, **fields):
+    def _emit(self, kind: Kind, at_ns: int | None = None, **fields):
         key = self._active.key if self._active else None
-        event = Event(kind, self.generation, at_ns or monotonic_ns(), clock_ns or perf_counter_ns(),
+        event = Event(kind, self.generation, perf_counter_ns() if at_ns is None else at_ns,
                       key, pid=self._pid, **fields)
         if kind is Kind.INFO and self._events and self._events[-1].kind is Kind.INFO:
             self._events[-1] = event
@@ -331,16 +338,16 @@ class UsiTransport:
             return
 
         workers = [
-            Thread(target=self._write, args=(process.stdin,), name=f"usi-{self.generation}-stdin"),
-            Thread(target=self._read, args=(process.stdout, False), name=f"usi-{self.generation}-stdout"),
-            Thread(target=self._read, args=(process.stderr, True), name=f"usi-{self.generation}-stderr"),
+            PipeThread(target=self._write, args=(process.stdin,), name=f"usi-{self.generation}-stdin"),
+            PipeThread(target=self._read, args=(process.stdout, False), name=f"usi-{self.generation}-stdout"),
+            PipeThread(target=self._read, args=(process.stderr, True), name=f"usi-{self.generation}-stderr"),
         ]
         started = []
         try:
             with self._changed:
                 self._pid = process.pid
                 self._emit(Kind.STARTED)
-                if self._closing or monotonic_ns() >= self._deadline:
+                if self._closing or perf_counter_ns() >= self._deadline:
                     if not self._closing:
                         self._error("USI timeout: STARTING")
                     self._quit()
@@ -358,23 +365,58 @@ class UsiTransport:
             with self._changed:
                 self._kill = True
                 self._changed.notify_all()
-            if process.poll() is None:
-                process.kill()
-            code = process.wait()
-            self._writes.put_nowait(None)
-            for thread in started:
-                thread.join()
+            code = self._reap_process(process)
+            self._reap_pipes(started)
             for pipe in (process.stdin, process.stdout, process.stderr):
                 pipe.close()
             with self._changed:
-                if self._state is not State.QUITTING or code != 0:
+                if self._state not in (State.QUITTING, State.REAPING) or code != 0:
                     self._error(f"Engine exited: {code}")
                 self._finish(code)
+
+    def _reap_process(self, process: subprocess.Popen) -> int:
+        # Only the owner uses this Popen handle. A timeout cannot certify exit.
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError as exc:
+                with self._changed:
+                    self._error(f"USI I/O: {exc}")
+        while True:
+            try:
+                return process.wait(timeout=self._timeouts.quit_ms / 1000)
+            except subprocess.TimeoutExpired:
+                with self._changed:
+                    self._error("USI I/O: エンジンの終了を確認できません。")
+                    self._transition(State.REAPING)
+
+    def _reap_pipes(self, workers: list[PipeThread]) -> None:
+        self._writes.put_nowait(None)
+        # Give all three pipes one shared interval to drain normally after exit.
+        deadline = perf_counter_ns() + min(_PIPE_DRAIN_MS, self._timeouts.quit_ms) * 1_000_000
+        for worker in workers:
+            worker.join(max(0, deadline - perf_counter_ns()) / 1e9)
+        pending = [worker for worker in workers if worker.is_alive()]
+        if not pending:
+            return
+        with self._changed:
+            self._transition(State.REAPING)
+            self._abort_io.set()
+            self._error("USI I/O: エンジン終了後も通信が残ったため、入出力を取り消します。")
+        # Cancellation is a request. Keep ownership until every thread actually exits.
+        while pending:
+            for worker in pending:
+                try:
+                    worker.cancel_io()
+                except OSError as exc:
+                    self._timeout_log(f"USI I/O: {exc}")
+                worker.join(.05)
+            pending = [worker for worker in pending if worker.is_alive()]
 
     def _check_deadline(self) -> bool:
         """Return True when the owner must terminate the child."""
         with self._changed:
-            now = monotonic_ns()
+            now = perf_counter_ns()
             if self._deadline is None or now < self._deadline:
                 return False
             if (self._state is State.SEARCHING and self._active.cancellation is not None
@@ -401,7 +443,7 @@ class UsiTransport:
         while process.poll() is None:
             active = self._active
             if (self._state is State.SEARCHING and active is not None and active.dirty
-                    and monotonic_ns() >= active.next_publish_ns):
+                    and perf_counter_ns() >= active.next_publish_ns):
                 self._publish_info(active)
             with self._changed:
                 if self._kill or self._check_deadline():
@@ -409,14 +451,16 @@ class UsiTransport:
                 # Recheck promptly during exit, even if the pipe closes before the process.
                 delay = .005 if self._state is State.QUITTING else .05
                 if self._deadline is not None:
-                    delay = min(delay, max(0, (self._deadline - monotonic_ns()) / 1e9))
+                    delay = min(delay, max(0, (self._deadline - perf_counter_ns()) / 1e9))
                 if self._state is State.SEARCHING and self._active.dirty:
-                    delay = min(delay, max(0, (self._active.next_publish_ns - monotonic_ns()) / 1e9))
+                    delay = min(delay, max(0, (self._active.next_publish_ns - perf_counter_ns()) / 1e9))
                 self._changed.wait(delay)
 
     def _send(self, stream: BinaryIO, command: str):
         data = memoryview((command + "\n").encode(self._encoding))
         while data:
+            if self._abort_io.is_set():
+                raise OSError("USI write cancelled")
             size = stream.write(data)
             if not size:
                 raise BrokenPipeError("USI write failed")
@@ -453,6 +497,8 @@ class UsiTransport:
         try:
             while (commands := self._writes.get()) is not None:
                 for command in commands:
+                    if self._abort_io.is_set():
+                        return
                     if command.startswith("position "):
                         with self._changed:
                             active = self._active
@@ -485,9 +531,8 @@ class UsiTransport:
                                 self._gameover = None
                                 self._quit()
                         continue
-                    sent = monotonic_ns()
-                    clock_ns = perf_counter_ns()
-                    self._wire(">", command, clock_ns)
+                    sent = perf_counter_ns()
+                    self._wire(">", command, sent)
                     if command == "stop":
                         with self._changed:
                             if self._active is not None:
@@ -506,7 +551,7 @@ class UsiTransport:
                             if active is None or self._state not in (State.SEARCHING, State.STOPPING):
                                 continue
                             active.sent = True
-                            self._emit(Kind.GO, sent, clock_ns=clock_ns, text=command)
+                            self._emit(Kind.GO, sent, text=command)
                             if self._state is State.SEARCHING:
                                 self._transition(State.SEARCHING, active.timeout_ms, at_ns=sent)
                             self._changed.notify_all()
@@ -525,11 +570,12 @@ class UsiTransport:
 
     def _read(self, stream: BinaryIO, stderr: bool):
         try:
-            for raw in _lines(stream, _MAX_STDERR if stderr else _MAX_LINE):
-                received = monotonic_ns()
-                clock_ns = perf_counter_ns()
+            for raw in _lines(stream, _MAX_STDERR if stderr else _MAX_LINE, self._abort_io):
+                if self._abort_io.is_set():
+                    return
+                received = perf_counter_ns()
                 if raw is None:
-                    self._wire("oversized", "stderr" if stderr else "stdout", clock_ns)
+                    self._wire("oversized", "stderr" if stderr else "stdout", received)
                 if raw is None and not stderr:
                     with self._changed:
                         self._oversized_stdout += 1
@@ -539,7 +585,7 @@ class UsiTransport:
                 line = raw.decode(self._encoding, errors="replace") if raw is not None else "[oversized stderr]"
                 if stderr:
                     if raw is not None:
-                        self._wire("!", line, clock_ns)
+                        self._wire("!", line, received)
                     with self._changed:
                         self._stderr.append(line)
                 else:
@@ -548,15 +594,15 @@ class UsiTransport:
                         with self._changed:
                             self._changed.wait_for(
                                 lambda: self._active is None or not self._active.stop_in_flight or self._kill)
-                    self._wire("<", line, clock_ns)
-                    self._receive(line, received, clock_ns)
+                    self._wire("<", line, received)
+                    self._receive(line, received)
         except (OSError, ValueError) as exc:
             self._io_failure(exc)
         finally:
             with self._changed:
                 self._changed.notify_all()
 
-    def _receive(self, line: str, received: int, clock_ns: int):
+    def _receive(self, line: str, received: int):
         response = USIParser.parse(line)
         if response.kind is ResponseKind.USI_OK and self.state is State.WAIT_USI_OK:
             self._check_handshake(tuple(self._declarations))
@@ -570,7 +616,7 @@ class UsiTransport:
                     self._declarations.append(line)
                 elif response.kind is ResponseKind.USI_OK:
                     self._transition(State.CONFIGURING, self._timeouts.initialization_ms)
-                    self._emit(Kind.USI_OK, received, clock_ns=clock_ns, declarations=tuple(self._declarations))
+                    self._emit(Kind.USI_OK, received, declarations=tuple(self._declarations))
                     self._declarations.clear()
                 return
             elif self._state is State.WAIT_READY_OK and response.kind is ResponseKind.READY_OK:
@@ -595,11 +641,11 @@ class UsiTransport:
         if response.kind is ResponseKind.BEST_MOVE:
             with active.info_lock, self._changed:
                 if self._active is active and self._state in (State.SEARCHING, State.STOPPING):
-                    self._bestmove(active, response.text, received, clock_ns)
+                    self._bestmove(active, response.text, received)
             return
-        self._info(active, response.text, received, clock_ns)
+        self._info(active, response.text, received)
 
-    def _info(self, active: _Search, text: str, received: int, clock_ns: int):
+    def _info(self, active: _Search, text: str, received: int):
         with self._changed:
             self._info_count += 1
         with active.info_lock:
@@ -618,7 +664,7 @@ class UsiTransport:
             self._flush(active)
             update = SearchUpdate(active.accumulator.snapshot())
             active.dirty = False
-            active.next_publish_ns = monotonic_ns() + _PUBLISH_NS
+            active.next_publish_ns = perf_counter_ns() + _PUBLISH_NS
             with self._changed:
                 if self._state is State.SEARCHING and self._active is active:
                     self._emit(Kind.INFO, update=update)
@@ -630,7 +676,7 @@ class UsiTransport:
             if info is not None and self._accept_info(active, info):
                 active.accumulator.update(info)
 
-    def _bestmove(self, active: _Search, text: str, received: int, clock_ns: int):
+    def _bestmove(self, active: _Search, text: str, received: int):
         if self._deadline is not None and received >= self._deadline:
             if self._state is State.STOPPING:
                 self._gameover = None
@@ -644,7 +690,7 @@ class UsiTransport:
             self._state = State.AWAITING_SHUTDOWN
             return
         if self._state is State.STOPPING and not self._failed:
-            self._emit(Kind.STOPPED, received, clock_ns=clock_ns)
+            self._emit(Kind.STOPPED, received)
         elif not self._failed:
             reply = USIParser.parse_bestmove(text)
             if reply.kind is BestMoveKind.INVALID:
@@ -654,7 +700,7 @@ class UsiTransport:
             else:
                 self._flush(active)
                 update = SearchUpdate(active.accumulator.snapshot(reply, active.last_info), reply)
-                self._emit(Kind.BESTMOVE, received, clock_ns=clock_ns, text=text, update=update)
+                self._emit(Kind.BESTMOVE, received, text=text, update=update)
         self._complete()
 
     def _complete(self):

@@ -1499,6 +1499,9 @@ class MainWindow(QMainWindow):
         with self.file_actions._using_dialog("analysis_file_error"):
             self.file_actions._error(title, error, path)
 
+    def _matches_record_load(self, archive: RecordAnalysisArchive) -> bool:
+        return self._replay is not None and self._replay.prepared is archive.analysis.prepared
+
     def _record_file_finished(self, operation, path, archive, error) -> None:
         if isinstance(error, ReplayCancelled):
             self.statusBar().showMessage("解析結果のファイル処理を取り消しました。", 4000)
@@ -1507,7 +1510,8 @@ class MainWindow(QMainWindow):
             self._record_file_error(error, path, title)
         elif operation == "save":
             self._record_saved = archive.analysis, archive.revision, path
-        elif self._confirm_discard_record_analysis():
+        elif (self._matches_record_load(archive) and self._confirm_discard_record_analysis()
+              and self._matches_record_load(archive)):
             self._record_load = path, archive
             self.record_analysis_controller.close()
         self._record_analysis_changed()
@@ -1543,8 +1547,9 @@ class MainWindow(QMainWindow):
         batch = self.record_analysis_controller
         if self._record_load is not None and batch.state is RecordAnalysisState.IDLE:
             (path, archive), self._record_load = self._record_load, None
-            self._record_saved = archive.analysis, archive.revision, path
-            batch.restore(archive.analysis, archive.engine)
+            if self._matches_record_load(archive):
+                self._record_saved = archive.analysis, archive.revision, path
+                batch.restore(archive.analysis, archive.engine)
         if self._record_study is not None and not batch.busy:
             (replay, ply, options), self._record_study = self._record_study, None
             if replay is self._replay and self._can_open_analysis():
@@ -1804,7 +1809,7 @@ class MainWindow(QMainWindow):
         self._analysis = None
         self._analysis_options = None
         self._analysis_leaving = False
-        self.analysis_navigation.set_navigation_enabled(False)
+        self.analysis_navigation.clear_session()
         if self._record_panel_active:
             self._swap_bottom_panel(self.record_analysis_panel)
             self._record_analysis_changed()
@@ -1856,7 +1861,7 @@ class MainWindow(QMainWindow):
             self.record_analysis_controller.close()
             if self._analysis is not None:
                 self._analysis.close()
-                self.analysis_navigation.set_navigation_enabled(False)
+                self.analysis_navigation.clear_session()
             self.analysis_controller.close()
             self._match_action_refresh.stop()
             self._cancel_replay_request()

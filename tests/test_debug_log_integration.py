@@ -62,6 +62,7 @@ class DebugLogIntegrationTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         prefs = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
+        self.addCleanup(prefs.sync)
         self.window = MainWindow(kifu_settings=prefs)
         self.debug = self.window.debug_window
         self.game = self.window.controller

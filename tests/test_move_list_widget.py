@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QListWidget, QStyle, QStyleOptionViewItem
 
-from qt_test_support import run_events_for
+from qt_test_support import destroy_main_window, destroy_widgets, run_events_for
 from source.gui.main_window import MainWindow
 from source.gui.move_list_widget import MoveListWidget
 from source.kifu.ki2_reader import parse_ki2
@@ -54,6 +54,7 @@ class MoveListPaletteTest(unittest.TestCase):
 
     def test_normal_alternate_and_selected_rows_inherit_palette_in_each_color_group(self):
         view = MoveListWidget()
+        self.addCleanup(destroy_widgets, view)
         self.addCleanup(view.close)
         view.set_moves([("black", "6e6d"), ("white", "1b1c")])
         view.show()
@@ -94,6 +95,7 @@ class MoveListPaletteTest(unittest.TestCase):
     def test_palette_changes_preserve_existing_rows_scroll_and_latest_selection(self):
         self.app.setPalette(theme_palette(dark=False))
         view = MoveListWidget()
+        self.addCleanup(destroy_widgets, view)
         self.addCleanup(view.close)
         view.resize(250, 140)
         view.set_moves([("black", "6e6d"), ("white", "1b1c")] * 20)
@@ -126,6 +128,7 @@ class MoveListPaletteTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         settings = QSettings(str(Path(temp.name) / "window.ini"), QSettings.Format.IniFormat)
         window = MainWindow(kifu_settings=settings)
+        self.addCleanup(destroy_main_window, window)
         self.addCleanup(window.close)
         window.show()
         game = window.controller

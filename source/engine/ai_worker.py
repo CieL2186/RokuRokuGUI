@@ -116,7 +116,6 @@ class AIWorker(QObject):
         self._transport: EngineTransport | None = None
         self._transport_finished = False
         self.result_clock_ns: int | None = None
-        self.result_monotonic_ns: int | None = None
         self._analysis_multipv = analysis_multipv
         self._enable_wdl = enable_wdl
         self._experimental_check = experimental_check
@@ -226,7 +225,7 @@ class AIWorker(QObject):
                 timeout = self.timeouts.search_ms
             transport.search_context = search.debug_context
             transport.response_timeout_ms = timeout
-        self.result_monotonic_ns = self.result_clock_ns = None
+        self.result_clock_ns = None
         self._active_search = search
         self.state = EngineState.SEARCHING
         self._poll_timer.setInterval(3)
@@ -319,8 +318,7 @@ class AIWorker(QObject):
                 self.analysis_finished.emit(request)
                 return
             reply = event.update.reply
-            self.result_clock_ns = event.clock_ns
-            self.result_monotonic_ns = event.at_ns
+            self.result_clock_ns = event.at_ns
             if reply.kind is BestMoveKind.RESIGN:
                 self._resignation_reported = True
                 self.resigned.emit(request)

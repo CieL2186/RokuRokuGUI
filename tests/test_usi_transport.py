@@ -267,9 +267,43 @@ for line in sys.stdin:
             seen.add(self.engine.generation)
             self.search()
             result = self.until(Kind.BESTMOVE)
-            self.assertGreater(result.clock_ns, 0)
+            self.assertGreater(result.at_ns, 0)
             self.assertEqual(self.finish().exit_code, 0)
             self.assertFalse(any(t.name.startswith(f"usi-{self.engine.generation}-") for t in threading.enumerate()))
+
+    def test_close_discards_queued_result_even_before_gui_polls(self):
+        self.ready()
+        key = self.search()
+        with self.engine._changed:
+            self.assertTrue(self.engine._changed.wait_for(lambda: self.engine.pending_result(key), timeout=5))
+            self.engine.close()
+            self.assertIsNone(self.engine.pending_result(key))
+        self.assertEqual(self.finish().exit_code, 0)
+        self.assertFalse(any(e.kind in (Kind.GO, Kind.INFO, Kind.BESTMOVE) for e in self.events))
+
+    def test_reaping_does_not_report_finish_until_worker_has_returned(self):
+        entered, release = threading.Event(), threading.Event()
+        read = UsiTransport._read
+
+        def delayed_reader(transport, stream, stderr):
+            if stderr:
+                entered.set()
+                release.wait(5)
+            read(transport, stream, stderr)
+
+        with patch.object(UsiTransport, "_read", delayed_reader):
+            self.ready()
+            try:
+                self.assertTrue(entered.wait(2))
+                self.engine.close()
+                self.assertIn("USI I/O", self.until(Kind.ERROR).text)
+                self.assertIs(self.engine.state, State.REAPING)
+                self.assertFalse(self.engine.reaped)
+                self.assertFalse(any(e.kind is Kind.FINISHED for e in self.events))
+            finally:
+                release.set()
+            self.assertEqual(self.finish().exit_code, 0)
+            self.assertEqual(sum(e.kind is Kind.ERROR for e in self.events), 1)
 
     def test_close_during_launch(self):
         launch = threading.Event()

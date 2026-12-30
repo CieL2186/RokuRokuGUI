@@ -46,6 +46,7 @@ class TestWithQt(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.settings = QSettings(str(self.root / "prefs.ini"), QSettings.Format.IniFormat)
+        self.addCleanup(self.settings.sync)
 
     def wait(self, predicate):
         self.assertTrue(wait_for_qt(predicate, seconds=7), "Qtの処理待ちが時間切れ")

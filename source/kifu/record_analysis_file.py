@@ -1,6 +1,7 @@
 """Versioned, independent UTF-8 archives for a record analysis."""
 
 from dataclasses import asdict, dataclass, field, fields
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,34 @@ class RecordAnalysisArchive:
 def _check_cancel(cancelled: Event | None) -> None:
     if cancelled is not None and cancelled.is_set():
         raise ReplayCancelled
+
+
+def _payload_digest(payload: dict, cancelled: Event | None) -> str:
+    # Match analysis_digest's sorted, compact ASCII JSON. Bound each call to
+    # the C encoder so that the UI and cancellation can run between batches.
+    rows = payload["positions"]
+    if type(rows) is not list or len(rows) <= 64:
+        return analysis_digest(payload)
+    encoder = json.JSONEncoder(ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    digest = sha256(b"{")
+    for index, (key, value) in enumerate(sorted(payload.items())):
+        if index:
+            digest.update(b",")
+        digest.update(encoder.encode(key).encode("ascii"))
+        digest.update(b":")
+        if key != "positions":
+            digest.update(encoder.encode(value).encode("ascii"))
+            continue
+        digest.update(b"[")
+        for start in range(0, len(rows), 64):
+            _check_cancel(cancelled)
+            if start:
+                digest.update(b",")
+            chunk = encoder.encode(rows[start:start + 64])
+            digest.update(chunk[1:-1].encode("ascii"))
+        digest.update(b"]")
+    digest.update(b"}")
+    return digest.hexdigest()
 
 
 def _record_key(replay: PreparedReplay) -> dict:
@@ -259,16 +288,24 @@ def _decode_score(value):
     return MateScore(score["winner"], _nullable_int(score["plies"]), ScoreBound(score["bound"]))
 
 
-def _decode_progress(value) -> SearchProgress | None:
+def _decode_progress(value, cache: dict) -> SearchProgress | None:
     if value is None:
         return None
     statistics = _object(value, (), optional=_PROGRESS_FIELDS)
-    return SearchProgress(**{key: _string(item, MAX_SEARCH_INFO_BYTES) if key == "currmove" else _int(item)
-                             for key, item in statistics.items()})
+    # Validate before lookup: Python considers True and 1 equal.
+    fields = {key: _string(item, MAX_SEARCH_INFO_BYTES) if key == "currmove" else _int(item)
+              for key, item in statistics.items()}
+    key = tuple(fields.items())
+    if key in cache:
+        return cache[key]
+    result = SearchProgress(**fields)
+    if len(cache) < 64:
+        cache[key] = result
+    return result
 
 
-def _decode_row(value, limit: int, replay: PreparedReplay, sources: dict[str, SearchEngine] | None
-                ) -> tuple[int, PositionAnalysis]:
+def _decode_row(value, limit: int, replay: PreparedReplay, sources: dict[str, SearchEngine] | None,
+                progress_cache: dict) -> tuple[int, PositionAnalysis]:
     data = _object(value, ("ply", "status", "score", "depth", "bestmove", "score_pv_first", "reason", "progress",
                            "candidates"), optional=("wdl_rank",) if sources is not None else ())
     ply = _int(data["ply"], 0, replay.total_plies)
@@ -286,14 +323,15 @@ def _decode_row(value, limit: int, replay: PreparedReplay, sources: dict[str, Se
     if first is not None and USIParser.parse_bestmove(first).kind is BestMoveKind.INVALID:
         raise ValueError("評価値を報告した読み筋の初手が不正です。")
     reason = _nullable_text(data["reason"], 16 * 1024, multiline=True)
-    progress = _decode_progress(data["progress"])
+    progress = _decode_progress(data["progress"], progress_cache)
     candidates = []
     last_rank = 0
     for value in _array(data["candidates"], limit):
         row = _object(value, ("rank", "score", "progress", "pv", "pv_truncated"),
                       optional=("wdl",) if sources is not None else ())
         rank = _int(row["rank"], last_rank + 1, limit)
-        stats, pv, truncated = _decode_progress(row["progress"]), _nullable_text(row["pv"], MAX_SEARCH_INFO_BYTES), row["pv_truncated"]
+        stats = _decode_progress(row["progress"], progress_cache)
+        pv, truncated = _nullable_text(row["pv"], MAX_SEARCH_INFO_BYTES), row["pv_truncated"]
         if (stats is None or type(truncated) is not bool or (truncated and pv is None) or
                 (pv is not None and (len(pv.split()) > MAX_PV_MOVES or " ".join(pv.split()) != pv))):
             raise ValueError("候補手の読み筋または探索統計が不正です。")
@@ -334,7 +372,10 @@ def load_record_analysis(path: Path, replay: PreparedReplay, cancelled: Event | 
                 data.extend(chunk)
                 if len(data) > MAX_ARCHIVE_BYTES:
                     raise RecordAnalysisFileError("解析結果ファイルが大きすぎます。")
+        _check_cancel(cancelled)
         root = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates)
+        del data
+        _check_cancel(cancelled)
         if type(root) is not dict or root.get("format") != FORMAT:
             raise RecordAnalysisFileError("棋譜解析のJSONファイルではありません。")
         version = root.get("version")
@@ -349,7 +390,7 @@ def load_record_analysis(path: Path, replay: PreparedReplay, cancelled: Event | 
         _nullable_int(source["placement_plies"])
         if source != _record_key(replay):
             raise RecordAnalysisFileError("開始局面・配置履歴・着手列が現在の棋譜と一致しません。")
-        if _digest(root["sha256"]) != analysis_digest(payload):
+        if _digest(root["sha256"]) != _payload_digest(payload, cancelled):
             raise RecordAnalysisFileError("解析結果ファイルの内容が破損しています。")
         selection = _object(payload["selection"], ("scope", "first", "last"))
         selection = RecordAnalysisRange(RecordAnalysisScope(selection["scope"]), selection["first"], selection["last"])
@@ -360,9 +401,10 @@ def load_record_analysis(path: Path, replay: PreparedReplay, cancelled: Event | 
         analysis = RecordAnalysis(replay, selection, settings)
         sources = None if version == 1 else _decode_wdl_sources(payload["wdl_sources"], profile, len(analysis.plies))
         previous = -1
+        progress_cache = {}
         for data in _array(payload["positions"], len(analysis.plies)):
             _check_cancel(cancelled)
-            ply, result = _decode_row(data, profile.candidates or MAX_SEARCH_CANDIDATES, replay, sources)
+            ply, result = _decode_row(data, profile.candidates or MAX_SEARCH_CANDIDATES, replay, sources, progress_cache)
             if ply <= previous or ply not in analysis.plies:
                 raise ValueError("局面番号が重複しているか範囲外です。")
             analysis.store_result(ply, result)

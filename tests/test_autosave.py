@@ -11,7 +11,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from qt_test_support import run_events_for
+from qt_test_support import destroy_main_window, run_events_for
 from source.controller.end_settings import Adjudication
 from source.controller.match_clock import ClockResult
 from source.controller.match_controller import EndReason, GameState, MatchOutcome, MatchResult
@@ -44,6 +44,7 @@ class AutosaveTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.settings = QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat)
         self.window = MainWindow(kifu_settings=self.settings)
+        self.addCleanup(destroy_main_window, self.window)
         self.window.show()
         self.game = self.window.controller
         self.match = self.game.match_controller

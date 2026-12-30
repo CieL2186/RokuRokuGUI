@@ -11,7 +11,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QStyle, QStyleOptionComboBox
 
-from qt_test_support import run_events_for, wait_for_qt
+from qt_test_support import destroy_main_window, destroy_widgets, run_events_for, wait_for_qt
 from source.controller.end_settings import Adjudication
 from source.controller.match_controller import GameState
 from source.core.move import Move
@@ -76,6 +76,7 @@ class AiMoveSettingsDialogTest(unittest.TestCase):
 
     def test_options_fit_and_keyboard_selection_maps_to_each_value(self):
         dialog = MatchSettingDialog()
+        self.addCleanup(destroy_widgets, dialog)
         self.addCleanup(dialog.close)
         dialog.show()
         combo = dialog.ai_move_min_combo
@@ -124,6 +125,7 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
 
     def open_window(self):
         self.window = MainWindow(kifu_settings=self.preferences)
+        self.addCleanup(destroy_main_window, self.window)
         self.window.show()
         self.dialog = self.window.match_setting_dialog
         self.game = self.window.controller
@@ -196,7 +198,15 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
         self.timer.active()
 
     def test_first_gui_start_applies_one_second_and_uses_consistent_clock_sources(self):
-        with patch("source.controller.match_clock.time", SimpleNamespace(monotonic=lambda: -1000.0)):
+        samples = []
+
+        def now():
+            samples.append(perf_counter())
+            return samples[-1]
+
+        with (patch("source.controller.match_clock.time", SimpleNamespace(monotonic=lambda: -1000.0,
+                                                                          perf_counter=perf_counter)),
+              patch.object(self.match, "_now", now)):
             self.run_dialog(self.use_players)
             self.wait(lambda: self.match.state == GameState.WAIT_AI_MOVE)
             clock = self.match.match_clock
@@ -204,7 +214,8 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
             self.assertEqual(load_ai_move_min_ms(self.preferences), 1000)
             self.assertIn("着手を反映するまで待機中", self.window.status_label.text())
             self.assertIn("先手", self.window.status_label.text())
-            start = clock.turn_started_at
+            start = samples[0]
+            self.assertGreaterEqual(clock.turn_started_at, start)
             due = self.match._pending_ai_move.due_at
             self.assertAlmostEqual(due - start, 1.0)
             frozen = clock.elapsed_ms()
@@ -220,7 +231,8 @@ class AiMoveSettingsGuiTest(unittest.TestCase):
             self.assertGreaterEqual(perf_counter(), due)
             self.assertEqual(clock.remaining_ms["black"], before["black"] - frozen)
             self.assertIs(self.match.state, GameState.WAIT_HUMAN)
-            self.assertEqual(clock.turn_started_at, -1000.0)
+            self.assertGreaterEqual(clock.turn_started_at, due)
+            self.assertLessEqual(clock.turn_started_at, perf_counter())
             self.assertIsNone(clock._turn_now)
             self.assertTrue(self.game.submit_human_move(Move(None, "6a", drop_piece="K")))
             self.assertIs(self.match.state, GameState.WAIT_AI)

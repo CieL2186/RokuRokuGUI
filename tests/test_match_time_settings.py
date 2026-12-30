@@ -262,7 +262,7 @@ class MatchTimeSettingsTest(unittest.TestCase):
         self.humans()
         self.time.load_settings({"time_mode": "increment", "increment_ms": 1500, "lose_on_time": True})
         now = Mock(return_value=0.0)
-        with patch("source.controller.match_clock.time", SimpleNamespace(monotonic=now)):
+        with patch("source.controller.match_clock.time", SimpleNamespace(perf_counter=now)):
             game = GameController(Mock(spec=[]))
             game.new_game_from_settings(self.dialog.get_settings())
             match, clock = game.match_controller, game.match_clock

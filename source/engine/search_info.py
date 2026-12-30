@@ -198,8 +198,9 @@ _COMPLETE_INFO = re.compile(
     rf" score (?:cp [+-]?{_SMALL_UINT}|mate (?:[+-]?{_SMALL_UINT}|[+-]))"
     r"(?: lowerbound| upperbound)?(?: multipv (?P<rank>[1-9][0-9]?))?"
     rf" nodes {_SMALL_UINT}(?P<nps> nps {_SMALL_UINT})?(?P<hashfull> hashfull {_SMALL_UINT})?"
-    rf"(?P<time> time {_SMALL_UINT})?{_COMPLETE_WDL} pv (?P<first_move>{_PV_TOKEN})(?: {_PV_TOKEN})*"
+    rf"(?P<time> time {_SMALL_UINT})?{_COMPLETE_WDL} pv (?P<first_move>{_PV_TOKEN})"
 )
+_PV_TAIL = re.compile(rf"(?: {_PV_TOKEN})*")
 
 
 class CompleteInfoBuffer:
@@ -212,16 +213,23 @@ class CompleteInfoBuffer:
     def __init__(self) -> None:
         self._batch: dict[int, tuple[str, str]] = {}
         self._shape: tuple[bool, ...] = ()
+        # At most one validated tail per rank in the current search.
+        self._tails: dict[int, str] = {}
 
     def offer(self, text: str, *, accepts_first_move: Callable[[str], bool] | None = None) -> bool:
         if len(text) > MAX_SEARCH_INFO_BYTES:
             return False
-        match = _COMPLETE_INFO.fullmatch(text)
+        match = _COMPLETE_INFO.match(text)
         if match is None:
             return False
         rank = int(match["rank"]) if match["rank"] is not None else 1
         if rank > MAX_SEARCH_CANDIDATES:
             return False
+        tail = text[match.end():]
+        if tail and self._tails.get(rank) != tail:
+            if _PV_TAIL.fullmatch(tail) is None:
+                return False
+            self._tails[rank] = tail
         shape = tuple(match[name] is not None for name in ("seldepth", "nps", "hashfull", "time"))
         if self._batch and self._shape != shape:
             return False

@@ -58,6 +58,7 @@ def process_memory(pid):
             handles = w.DWORD()
             handle_count = handles.value if kernel.GetProcessHandleCount(handle, c.byref(handles)) else None
             return {"rss_bytes": counters.working_set, "private_bytes": counters.private,
+                    "peak_rss_bytes": counters.peak_working_set, "peak_commit_bytes": counters.peak_pagefile,
                     "handles": handle_count,
                     "cpu_100ns": sum((value.dwHighDateTime << 32) | value.dwLowDateTime
                                      for value in (kernel_time, user_time)),

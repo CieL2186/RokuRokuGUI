@@ -106,7 +106,7 @@ class PauseResumeGuiTest(unittest.TestCase):
         self.game.new_game_from_settings({"time_mode": "byoyomi", "byoyomi_ms": 5000})
         self.wait(self.pause.isEnabled)
         self.assertEqual(self.pause.text(), "一時停止")
-        self.assertEqual(w.menuBar().actions()[2], self.pause)
+        self.assertIn(self.pause, w.menuBar().actions())
         self.assertEqual(w.interrupt_match_action.text(), "対局を中断して終了")
         self.assertIn(w.interrupt_match_action, w.match_operations_menu.actions())
         self.grab(w, "01-pause-action")

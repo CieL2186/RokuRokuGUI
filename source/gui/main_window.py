@@ -259,15 +259,15 @@ class MainWindow(QMainWindow):
         self.save_kifu_action.triggered.connect(self.file_actions.save)
         self.file_menu.aboutToShow.connect(self._update_match_actions)
 
-        self.match_action = menu_bar.addAction("対局(&G)")
-        self.match_action.triggered.connect(self._on_match_clicked)
-
         self.pause_match_action = menu_bar.addAction("一時停止")
         self.pause_match_action.setEnabled(False)
         self.pause_match_action.triggered.connect(self._on_pause_match_clicked)
 
         self.match_operations_menu = menu_bar.addMenu("対局操作")
         self.match_operations_menu.aboutToShow.connect(self._update_match_actions)
+        self.match_action = self.match_operations_menu.addAction("新規対局…")
+        self.match_action.setShortcut(QKeySequence("Alt+G"))
+        self.match_action.triggered.connect(self._on_match_clicked)
         self.undo_action = self.match_operations_menu.addAction("1手戻す")
         self.undo_action.triggered.connect(self._on_undo_clicked)
         self.interrupt_match_action = self.match_operations_menu.addAction("対局を中断して終了")

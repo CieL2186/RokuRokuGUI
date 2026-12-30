@@ -95,6 +95,16 @@ class MainLayoutTest(unittest.TestCase):
                                (self.w.undo_button, self.w.undo_action),
                                (self.w.flip_button, self.w.flip_board_action)):
             self.assertIs(button.defaultAction(), action)
+        self.assertNotIn(self.w.match_action, self.w.menuBar().actions())
+        self.assertIn(self.w.match_action, self.w.match_operations_menu.actions())
+        self.assertEqual(self.w.match_action.text(), "新規対局…")
+        self.assertEqual(self.w.match_button.text(), "新規対局…")
+        with patch.object(self.w.match_setting_dialog, "exec", return_value=0) as dialog:
+            self.w.match_button.click()
+            dialog.assert_called_once()
+            dialog.reset_mock()
+            QTest.keyClick(self.w, Qt.Key_G, Qt.AltModifier)
+            dialog.assert_called_once()
         self.start(time_mode="byoyomi", black_byoyomi_ms=5000, white_byoyomi_ms=10000)
         self.assertEqual([s.rule for s in self.group.seats.values()], ["秒読み 5秒", "秒読み 10秒"])
         self.assertTrue(self.game.submit_human_move(move_from_usi("N*1f")))

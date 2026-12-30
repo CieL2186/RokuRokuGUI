@@ -50,6 +50,7 @@ desktop.ini
 
 # Local engine verification runs and original transcripts
 /stage4-results/local/
+/artifacts/
 
 # Local settings
 .env
